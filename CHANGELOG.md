@@ -2,6 +2,19 @@
 
 All notable changes to Handcraft are documented in this file.
 
+## [3.0.0] - 2026-12-19
+
+### Added
+- **Whole-field auto-fix & live spell underlines:** Keyboard-pause idle tracking and UIA document snapshots fix the active text field cleanly in place, alongside fast offline red underlines for misspelled words.
+- **Encrypted fix history & Jump to Original:** Encrypted SQLite fix history with a dedicated **History** tab (word diffs, copy, mark, delete, paging) and `Ctrl+Alt+O` / **Original** / **Re-apply** actions on the pill.
+- **Automatic storage cleaner:** Configurable cache and history cleanup with combined size limits (20-50 MB), retention rules, marked-entry protection, and bulk mark/delete controls in **Cache**.
+- **Glass UI redesign & UI sounds:** Glassmorphism components, Windows 11 DWM acrylic backdrop, reduced-motion support, 10 typing + 10 loading pill animations, and pre-rendered UI sound cues.
+- **Setup wizard:** Multi-step onboarding wizard shown after install (`--after-install`), on version updates ("What's new"), or when no engine is ready, including a live "Try it" step.
+- **API & settings upgrades:** Live API provider model list fetching, API auto-mode consent, an `Auto` toggle chip when auto mode is off, and an explicit Save / Discard settings bar (`Ctrl+S`).
+
+### Fixed
+- Formatting and CI/test checks across `handcraft`, `handcraft-core`, and `handcraft-os`, plus curl compatibility flags and auto-fix trust/pause reliability.
+
 ## [2.0.1] - 2026-12-18
 
 ### Fixed
