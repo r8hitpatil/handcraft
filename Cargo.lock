@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "handcraft"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "fs4",
  "global-hotkey",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "handcraft-core"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.4",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "handcraft-devtools"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "global-hotkey",
@@ -1745,7 +1745,7 @@ dependencies = [
 
 [[package]]
 name = "handcraft-os"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "directories",
  "handcraft-core",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "handcraft-worker"
-version = "2.0.1"
+version = "3.0.0"
 dependencies = [
  "handcraft-core",
  "llama-cpp-2",
