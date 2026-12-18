@@ -242,9 +242,9 @@ impl AutoFixController {
             let bridge = Arc::clone(&self.deps.bridge);
             match tokio::task::spawn_blocking(move || bridge.snapshot_field()).await {
                 Ok(Ok(s)) => return Ok(s),
-                Ok(Err(
-                    e @ (BridgeError::ElevatedTarget | BridgeError::PasswordField),
-                )) => return Err(e),
+                Ok(Err(e @ (BridgeError::ElevatedTarget | BridgeError::PasswordField))) => {
+                    return Err(e);
+                }
                 Ok(Err(e)) => last = e,
                 Err(_) => last = BridgeError::Os("snapshot task failed".to_string()),
             }
@@ -313,7 +313,11 @@ impl AutoFixController {
                 rx,
             });
         }
-        let request = if cloud { request.primary_only().trust_language() } else { request.primary_only() };
+        let request = if cloud {
+            request.primary_only().trust_language()
+        } else {
+            request.primary_only()
+        };
         let (ev_tx, mut ev_rx) = mpsc::channel::<AssistEvent>(16);
         let id = self.deps.assist.start(request, ev_tx);
         self.lock().active_request = Some(id);
@@ -512,7 +516,11 @@ impl AutoFixController {
                 self.emit(AutoStatus::Idle, anchor);
                 return;
             };
-            let request = if cloud { request.primary_only().trust_language() } else { request.primary_only() };
+            let request = if cloud {
+                request.primary_only().trust_language()
+            } else {
+                request.primary_only()
+            };
             let (tx, mut rx) = mpsc::channel::<AssistEvent>(16);
             let id = self.deps.assist.start(request, tx);
             self.lock().active_request = Some(id);
