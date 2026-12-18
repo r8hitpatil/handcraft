@@ -1,4 +1,6 @@
 import { Palette, Accent, Motion } from "../theme.slint";
+import { WaveBars } from "feedback/wave_bars.slint";
+import { RainbowRing } from "feedback/rainbow_ring.slint";
 
 // A row of small dots in the accent gradient: the "stitch" motif.
 // `lit` is how many dots are lit (0..count); used as the working indicator.
@@ -32,10 +34,12 @@ export component PillWindow inherits Window {
     default-font-family: Palette.font-ui;
     default-font-size: 12px;
 
-    // "idle" | "working" | "done" | "suggest" | "setup" | "info" | "error"
+    // "idle" | "typing" | "countdown" | "working" | "done" | "suggest" | "autooff" | "setup" | "info" | "error"
     in property <string> mode: "idle";
+    in property <float> progress: 0.0;
     in property <string> label: "";
     in property <string> action-label: "";
+    in property <string> secondary-action-label: "";
     in property <string> hover-label: "Local";
     in property <bool> cloud: false;
     in property <bool> needs-setup: false;
@@ -45,6 +49,7 @@ export component PillWindow inherits Window {
     in property <length> pill-h: 4px;
     out property <bool> hovered: body.has-hover;
     callback action-clicked();
+    callback secondary-action-clicked();
     callback body-clicked();
     callback hover-changed(bool);
     callback drag-moved(length, length);
@@ -55,8 +60,8 @@ export component PillWindow inherits Window {
     property <bool> dragging: false;
 
     Timer {
-        running: root.mode == "working" && !root.reduced-motion;
-        interval: 140ms;
+        running: (root.mode == "typing" || root.mode == "working") && !root.reduced-motion;
+        interval: 60ms;
         triggered => { root.tick += 1; }
     }
 
@@ -105,23 +110,71 @@ export component PillWindow inherits Window {
             opacity: root.needs-setup ? 0.9 : 0.55;
         }
 
-        // Content appears after the container has settled.
-        if !root.compact: HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 8px;
-            spacing: 8px;
-            alignment: start;
+        // Typing mode: 5 tiny wave bars.
+        if root.mode == "typing": WaveBars {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            tick: root.tick;
+            reduced-motion: root.reduced-motion;
+        }
 
-            if root.mode == "working" || root.mode == "done": StitchDots {
+        // Countdown mode: 2px rainbow ring filling clockwise.
+        if root.mode == "countdown": RainbowRing {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            progress: root.progress;
+            spinning: false;
+            tick: root.tick;
+            reduced-motion: root.reduced-motion;
+        }
+
+        // Auto-off chip: "Auto ○".
+        if root.mode == "autooff": Text {
+            text: "Auto ○";
+            color: Palette.ink-glass-1;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        // Content appears after the container has settled.
+        if !root.compact && root.mode != "typing" && root.mode != "countdown" && root.mode != "autooff": HorizontalLayout {
+            padding-left: root.mode == "working" && !body.has-hover ? 0px : 10px;
+            padding-right: root.mode == "working" && !body.has-hover ? 0px : 8px;
+            spacing: 6px;
+            alignment: root.mode == "working" && !body.has-hover ? center : start;
+
+            if root.mode == "working": RainbowRing {
                 y: (parent.height - self.height) / 2;
-                count: 4;
-                lit: root.mode == "working" ? (root.tick - (root.tick / 5) * 5) + 1 : 4;
-                dot: 3px;
-                gap: 2px;
+                progress: 1.0;
+                spinning: true;
+                tick: root.tick;
+                reduced-motion: root.reduced-motion;
             }
 
-            Text {
-                text: root.mode == "idle" ? root.hover-label : root.label;
+            if root.mode == "done": Rectangle {
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 7px;
+                background: #22c55e;
+                property <float> pop: root.mode == "done" ? 1.0 : 0.6;
+                transform-scale: root.reduced-motion ? 1.0 : pop;
+                animate pop { duration: 180ms; easing: ease-out; }
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    x: 2px;
+                    y: 2px;
+                    stroke: #ffffff;
+                    stroke-width: 1.8px;
+                    commands: "M 1.5 5.5 L 4 8 L 8.5 2.5";
+                }
+            }
+
+            if root.mode != "working" || body.has-hover: Text {
+                text: root.mode == "idle" ? root.hover-label : root.mode == "working" ? "Checking…" : root.label;
                 color: root.mode == "error" ? Palette.warn : Palette.ink-glass-1;
                 font-size: 12px;
                 font-weight: 500;
@@ -161,6 +214,29 @@ export component PillWindow inherits Window {
                 action-touch := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     clicked => { root.action-clicked(); }
+                }
+            }
+
+            if root.secondary-action-label != "": Rectangle {
+                width: sec-action-text.preferred-width + 14px;
+                height: parent.height - 8px;
+                y: 4px;
+                border-radius: self.height / 2;
+                background: sec-action-touch.has-hover ? Accent.b.with-alpha(0.28) : Accent.b.with-alpha(0.16);
+                animate background { duration: Motion.micro; }
+                accessible-role: AccessibleRole.button;
+                accessible-label: root.secondary-action-label;
+                sec-action-text := Text {
+                    text: root.secondary-action-label;
+                    color: Palette.ink-glass-1;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                sec-action-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.secondary-action-clicked(); }
                 }
             }
         }

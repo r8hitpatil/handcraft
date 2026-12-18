@@ -1,0 +1,84 @@
+import { FeedbackIndicator } from "components/feedback/indicator.slint";
+
+export struct UnderlineItem {
+    x: length,
+    y: length,
+    width: length,
+    kind: string, // "spell" | "grammar" | "green"
+}
+
+// Borderless, transparent, click-through, always-on-top overlay for underlines + under-box indicator.
+export component UnderlineWindow inherits Window {
+    title: "Handcraft Underlines";
+    always-on-top: true;
+    no-frame: true;
+    background: transparent;
+
+    in property <[UnderlineItem]> items: [];
+    in property <float> green-opacity: 1.0;
+    in property <length> anchor-w: 200px;
+    in property <length> anchor-h: 40px;
+
+    // Indicator properties
+    in property <string> indicator-mode: "none"; // "none" | "typing" | "loading"
+    in property <int> typing-style: 0;
+    in property <int> loading-style: 0;
+    in property <float> typing-opacity: 0.7;
+    in property <float> loading-opacity: 1.0;
+    in property <float> progress: 0.0;
+    in property <bool> reduced-motion: false;
+
+    for item in root.items: Rectangle {
+        x: item.x;
+        y: item.y;
+        width: item.width;
+        height: item.kind == "green" ? 4px : 3px;
+        background: item.kind == "green" ? #22c55e.with-alpha(0.38 * root.green-opacity) : transparent;
+        border-radius: item.kind == "green" ? 2px : 0px;
+        clip: true;
+
+        if item.kind == "spell": Path {
+            x: 0px;
+            y: 0px;
+            width: Math.max(item.width, 12px);
+            height: 3px;
+            stroke: #ff4d4f;
+            stroke-width: 1.3px;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 3;
+            commands: "M 0 2.2 L 2 0.5 L 4 2.2 L 6 0.5 L 8 2.2 L 10 0.5 L 12 2.2 L 14 0.5 L 16 2.2 L 18 0.5 L 20 2.2 L 22 0.5 L 24 2.2";
+        }
+
+        if item.kind == "grammar": Rectangle {
+            width: item.width;
+            height: 3px;
+            background: transparent;
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: #f5a524;
+            }
+            Rectangle {
+                y: 2px;
+                width: parent.width;
+                height: 1px;
+                background: #f5a524;
+            }
+        }
+    }
+
+    if root.indicator-mode != "none": FeedbackIndicator {
+        x: root.anchor-w > 600px ? 8px : (root.anchor-w - self.width) / 2;
+        y: root.anchor-h + 2px;
+        mode: root.indicator-mode;
+        typing-style: root.typing-style;
+        loading-style: root.loading-style;
+        typing-opacity: root.typing-opacity;
+        loading-opacity: root.loading-opacity;
+        progress: root.progress;
+        reduced-motion: root.reduced-motion;
+    }
+}

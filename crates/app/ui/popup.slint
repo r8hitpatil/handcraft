@@ -1,4 +1,6 @@
-import { Palette, Type, Space, Motion } from "theme.slint";
+import { Palette, Accent, Type, Space, Motion } from "theme.slint";
+import { GlassPanel, SpaceBackdrop } from "components/glass.slint";
+import { FeedbackIndicator } from "components/feedback/indicator.slint";
 
 export struct PopupSuggestion {
     text: string,
@@ -89,6 +91,11 @@ export component PopupWindow inherits Window {
     in property <string> model-name: "";
     in property <string> status-text: "";
     in property <string> error-message: "";
+    in property <int> loading-style: 0;
+    in property <float> loading-opacity: 1.0;
+    in property <bool> reduced-motion: false;
+    in property <bool> acrylic: false;
+    in property <bool> window-active: true;
 
     callback close-requested();
     callback drag-moved(length, length);
@@ -112,13 +119,19 @@ export component PopupWindow inherits Window {
             return reject;
         }
 
-        Rectangle {
+        GlassPanel {
             width: 100%;
             height: 100%;
-            background: Palette.stone-900.with-alpha(0.92);
-            border-color: Palette.stone-700;
-            border-width: 1px;
-            border-radius: Palette.r-md;
+            corner-radius: Palette.r-md;
+            active-glow: true;
+            clip: true;
+
+            SpaceBackdrop {
+                width: 100%;
+                height: 100%;
+                acrylic: root.acrylic;
+                window-active: root.window-active;
+            }
 
             VerticalLayout {
                 padding: Space.s12;
@@ -313,6 +326,25 @@ export component PopupWindow inherits Window {
                 }
 
                 // Loading-model indicator
+                if root.popup-state == "working": Rectangle {
+                    background: Palette.stone-800;
+                    border-color: Palette.stone-700;
+                    border-width: 1px;
+                    border-radius: Palette.r-sm;
+
+                    HorizontalLayout {
+                        padding: Space.s8;
+                        alignment: center;
+                        FeedbackIndicator {
+                            mode: "loading";
+                            preview-loop: true;
+                            loading-style: root.loading-style;
+                            loading-opacity: root.loading-opacity;
+                            reduced-motion: root.reduced-motion;
+                        }
+                    }
+                }
+
                 if root.popup-state == "loading-model": Rectangle {
                     background: Palette.stone-800;
                     border-color: Palette.stone-700;

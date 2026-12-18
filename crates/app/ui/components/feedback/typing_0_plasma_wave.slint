@@ -1,0 +1,67 @@
+// Typing Style 0: Plasma wave — 2-3 overlapping neon sine paths with bloom and crest sparks.
+export component PlasmaWave inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 96px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    // Layer 1: Glow bloom underneath
+    for g in [0, 1]: Path {
+        width: 96px;
+        height: 22px;
+        stroke: g == 0 ? root.accent.with-alpha(0.22) : #F472B6.with-alpha(0.18);
+        stroke-width: g == 0 ? 5px : 4px;
+        fill: transparent;
+        MoveTo { x: 4; y: 11 + 5 * sin((root.t * 4.0 + g * 1.1) * 1rad); }
+        CubicTo {
+            control-1-x: 28; control-1-y: 11 - 7 * sin((root.t * 4.0 + 1.0 + g) * 1rad);
+            control-2-x: 68; control-2-y: 11 + 7 * sin((root.t * 4.0 + 2.2 + g) * 1rad);
+            x: 92; y: 11 - 5 * sin((root.t * 4.0 + 3.1 + g) * 1rad);
+        }
+    }
+
+    // Layer 2: Core neon waves (cyan + magenta + violet)
+    Path {
+        width: 96px;
+        height: 22px;
+        stroke: root.accent;
+        stroke-width: 1.8px;
+        fill: transparent;
+        MoveTo { x: 4; y: 11 + 5 * sin((root.t * 4.0) * 1rad); }
+        CubicTo {
+            control-1-x: 28; control-1-y: 11 - 7 * sin((root.t * 4.0 + 1.0) * 1rad);
+            control-2-x: 68; control-2-y: 11 + 7 * sin((root.t * 4.0 + 2.2) * 1rad);
+            x: 92; y: 11 - 5 * sin((root.t * 4.0 + 3.1) * 1rad);
+        }
+    }
+    Path {
+        width: 96px;
+        height: 22px;
+        stroke: #F472B6.with-alpha(0.9);
+        stroke-width: 1.4px;
+        fill: transparent;
+        MoveTo { x: 4; y: 11 - 4 * sin((root.t * 5.2 + 0.8) * 1rad); }
+        CubicTo {
+            control-1-x: 32; control-1-y: 11 + 6 * sin((root.t * 5.2 + 1.8) * 1rad);
+            control-2-x: 64; control-2-y: 11 - 6 * sin((root.t * 5.2 + 2.8) * 1rad);
+            x: 92; y: 11 + 4 * sin((root.t * 5.2 + 3.8) * 1rad);
+        }
+    }
+
+    // Layer 3: Detail sparks riding the crest
+    for i in [0, 1, 2, 3]: Rectangle {
+        property <float> phase: (root.t * 0.7 + i * 0.25) - floor(root.t * 0.7 + i * 0.25);
+        x: 6px + phase * 82px;
+        y: 10px + 5px * sin((root.t * 4.0 + phase * 3.14) * 1rad) - 1.5px;
+        width: 3px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: #F2F0FF;
+        opacity: 1.0 - abs(phase - 0.5) * 1.8;
+    }
+}
+

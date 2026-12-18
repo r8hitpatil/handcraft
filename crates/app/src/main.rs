@@ -28,6 +28,7 @@ enum CliAction {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct CliOptions {
     start_in_tray: bool,
+    after_install: bool,
     data_dir: Option<PathBuf>,
     use_model: Option<PathBuf>,
 }
@@ -47,6 +48,7 @@ where
             "--help" | "-h" => return Ok(CliAction::Help),
             "--version" | "-V" => return Ok(CliAction::Version),
             "--tray" => opts.start_in_tray = true,
+            "--after-install" => opts.after_install = true,
             "--data-dir" => {
                 let val = iter
                     .next()
@@ -96,6 +98,7 @@ USAGE:
 
 OPTIONS:
     --tray                Start minimized to the system tray
+    --after-install       Open the setup wizard after installation
     --data-dir <PATH>     Override the application data directory
     --use-model <PATH>    Import and activate a local .gguf model on startup
     -V, --version         Print version information
@@ -235,6 +238,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let underline_win = match UnderlineWindow::new() {
+        Ok(win) => win,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to create underline window");
+            eprintln!("failed to create underline window: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let setup_win = match SetupWindow::new() {
         Ok(win) => win,
         Err(err) => {
@@ -275,6 +286,7 @@ fn main() -> ExitCode {
         popup,
         pill: pill_win,
         stitch: stitch_win,
+        underline: underline_win,
         setup: setup_win,
     };
     if let Err(err) = ui::run_gui(
@@ -283,6 +295,7 @@ fn main() -> ExitCode {
         &rt,
         &tray_slot,
         opts.start_in_tray,
+        opts.after_install,
         started_at,
     ) {
         tracing::error!(error = %err, "window event loop error");
@@ -314,6 +327,7 @@ mod tests {
             parsed,
             CliAction::Run(CliOptions {
                 start_in_tray: true,
+                after_install: false,
                 data_dir: Some(PathBuf::from("C:\\temp\\hc")),
                 use_model: Some(PathBuf::from("C:\\models\\test.gguf")),
             })

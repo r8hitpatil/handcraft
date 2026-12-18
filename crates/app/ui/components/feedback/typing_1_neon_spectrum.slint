@@ -1,0 +1,52 @@
+// Typing Style 1: Neon spectrum — 12 vertical bars with cyan->magenta gradient and glow cap.
+export component NeonSpectrum inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 84px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    for i in 12: Rectangle {
+        property <float> h-norm: 0.25 + 0.75 * abs(sin((root.t * 5.0 + i * 0.55) * 1rad) * cos((root.t * 2.7 + i * 0.3) * 1rad));
+        property <length> bar-h: 4px + 14px * h-norm;
+        x: 4px + i * 6.5px;
+        y: 0px;
+        width: 4px;
+        height: 22px;
+        background: transparent;
+
+        // Layer 1: Glow bloom behind bar
+        Rectangle {
+            x: -1.5px;
+            y: parent.height - bar-h - 2px;
+            width: 7px;
+            height: bar-h + 2px;
+            border-radius: 3px;
+            background: root.accent.with-alpha(0.24);
+        }
+
+        // Layer 2: Core neon gradient bar
+        Rectangle {
+            x: 0px;
+            y: parent.height - bar-h - 1px;
+            width: 4px;
+            height: bar-h;
+            border-radius: 2px;
+            background: @linear-gradient(180deg, #F472B6 0%, root.accent 100%);
+        }
+
+        // Layer 3: Bright top cap
+        Rectangle {
+            x: 0px;
+            y: parent.height - bar-h - 1px;
+            width: 4px;
+            height: 2px;
+            border-radius: 1px;
+            background: #F2F0FF;
+        }
+    }
+}
+

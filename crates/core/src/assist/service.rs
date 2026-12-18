@@ -107,6 +107,11 @@ pub trait AssistService: Send + Sync {
 
     /// Cancels the request identified by `id` if it is currently active.
     fn cancel(&self, id: AssistRequestId);
+
+    /// Returns the loaded dictionary lookup, if available.
+    fn word_lookup(&self) -> Option<Arc<dyn WordLookup>> {
+        None
+    }
 }
 
 struct ActiveRequest {
@@ -330,6 +335,10 @@ impl AssistService for DefaultAssistService {
             }
         }
     }
+
+    fn word_lookup(&self) -> Option<Arc<dyn WordLookup>> {
+        Some(Arc::clone(&self.words))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +430,7 @@ async fn run_assist(params: RunParams) {
     // 1. Language gate & optional QuickFixer run only on the initial request.
     let quick_fix_text = if mode == AssistMode::Initial {
         if request.action == Action::Fix
+            && !request.skip_language_gate
             && language_gate(&request.text, words.as_ref()) == TextLanguage::NotEnglish
         {
             send_event(&events, AssistEvent::NotEnglish).await;

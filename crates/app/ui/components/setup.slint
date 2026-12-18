@@ -43,15 +43,18 @@ export component SetupWindow inherits Window {
     in property <string> recommended-label: "";
     in property <string> progress-text: "";
     in property <bool> busy: false;
+    in property <bool> acrylic: false;
     callback download();
     callback connect-api();
     callback dismiss();
 
     Rectangle {
         border-radius: 16px;
-        background: Palette.glass;
+        background: Palette.glass.with-alpha(root.acrylic ? 0.72 : 0.94);
         border-width: 1px;
-        border-color: Palette.glass-edge;
+        border-color: @linear-gradient(135deg, Accent.a.with-alpha(0.65) 0%, Palette.glass-edge 100%);
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Accent.a.with-alpha(0.25);
 
         Rectangle {
             x: 16px;

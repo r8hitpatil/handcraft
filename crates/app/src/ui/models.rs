@@ -210,8 +210,19 @@ pub async fn handle_use_model(
     _confirmed_override: bool,
 ) {
     if let Err(err) = state.models.set_active(&model_id) {
-        show_toast(&main_weak, err.to_string(), ToastKind::Error);
-        return;
+        // "Use recommended" on a model that is not installed yet: download it first.
+        let missing = matches!(err, handcraft_core::models::ModelError::NotFound(_))
+            && state.catalog.by_id(&model_id).is_some();
+        if !missing {
+            show_toast(&main_weak, err.to_string(), ToastKind::Error);
+            return;
+        }
+        show_toast(&main_weak, "Downloading the model first…", ToastKind::Info);
+        handle_download_model(Arc::clone(&state), main_weak.clone(), model_id.clone()).await;
+        if let Err(err) = state.models.set_active(&model_id) {
+            show_toast(&main_weak, err.to_string(), ToastKind::Error);
+            return;
+        }
     }
 
     if let Ok(Some(installed)) = state.models.active()

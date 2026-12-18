@@ -1,0 +1,498 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette, Accent, Type, Space, Motion } from "../theme.slint";
+import { NeonButton } from "../components/buttons.slint";
+import { GlassPanel, NeonToggle, StatusChip } from "../components/glass.slint";
+
+export struct HistoryDiffToken {
+    text: string,
+    changed: bool,
+}
+
+export struct HistoryEntryItem {
+    id: int,
+    created-at: string,
+    source: string,
+    process-name: string,
+    model-id: string,
+    original-preview: string,
+    fixed-preview: string,
+    original-full: string,
+    fixed-full: string,
+    orig-lines: [[HistoryDiffToken]],
+    fixed-lines: [[HistoryDiffToken]],
+    changed-words: int,
+    reverted: bool,
+    marked: bool,
+}
+
+export component HistoryPage inherits Rectangle {
+    in property <string> usage-text: "0 entries · 0.0 MB";
+    in property <[HistoryEntryItem]> entries: [];
+    in property <int> current-page: 0;
+    in property <bool> has-prev: false;
+    in property <bool> has-next: false;
+    in-out property <bool> page-selected: false;
+
+    callback refresh-history();
+    callback prev-page();
+    callback next-page();
+    callback delete-entry(int);
+    callback set-marked(int, bool);
+    callback select-page-marked(bool);
+    callback delete-marked();
+    callback clear-all-history();
+    callback copy-text(string);
+
+    private property <int> expanded-id: -1;
+    private property <bool> confirm-clear-open: false;
+    private property <bool> entered: false;
+
+    Timer {
+        running: !root.entered;
+        interval: 16ms;
+        triggered => { root.entered = true; }
+    }
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: Space.s16;
+        spacing: Space.s12;
+
+        // Header + actions
+        HorizontalLayout {
+            spacing: Space.s12;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: Space.s4;
+
+                Text {
+                    text: "History";
+                    font-family: Palette.font-display;
+                    font-size: Type.title;
+                    font-weight: 700;
+                    letter-spacing: 0.3px;
+                    color: Palette.ink-1;
+                }
+
+                Text {
+                    text: root.usage-text;
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    color: Palette.ink-1;
+                }
+
+                Text {
+                    text: "Fix history is stored encrypted on this PC.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.ink-2;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Space.s8;
+                alignment: end;
+
+                NeonToggle {
+                    text: "Select page";
+                    checked <=> root.page-selected;
+                    enabled: root.entries.length > 0;
+                    toggled => {
+                        root.select-page-marked(self.checked);
+                    }
+                }
+
+                NeonButton {
+                    text: "Refresh";
+                    kind: "secondary";
+                    clicked => {
+                        root.refresh-history();
+                    }
+                }
+
+                NeonButton {
+                    text: "Delete marked";
+                    kind: "secondary";
+                    enabled: root.entries.length > 0;
+                    clicked => {
+                        root.delete-marked();
+                    }
+                }
+
+                NeonButton {
+                    text: "Clear all";
+                    kind: "danger";
+                    enabled: root.entries.length > 0;
+                    clicked => {
+                        root.confirm-clear-open = true;
+                        confirm-scope.focus();
+                    }
+                }
+            }
+        }
+
+        // Paged entry list
+        GlassPanel {
+            vertical-stretch: 1;
+            corner-radius: Palette.r-md;
+
+            if root.entries.length == 0: VerticalLayout {
+                alignment: center;
+                padding: Space.s16;
+
+                Text {
+                    text: "No fixes recorded yet.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    color: Palette.ink-2;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if root.entries.length > 0: ScrollView {
+                content-width: self.width;
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    padding: Space.s8;
+                    spacing: Space.s8;
+                    alignment: start;
+
+                    for entry[idx] in root.entries: GlassPanel {
+                        vertical-stretch: 0;
+                        corner-radius: Palette.r-sm;
+                        hover-pop: true;
+                        active-glow: root.expanded-id == entry.id;
+                        stagger-index: idx;
+                        anim-tick: root.entered;
+
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => {
+                                root.expanded-id = root.expanded-id == entry.id ? -1 : entry.id;
+                            }
+                        }
+
+                        VerticalLayout {
+                            padding: Space.s12;
+                            spacing: Space.s8;
+
+                            HorizontalLayout {
+                                spacing: Space.s12;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: Space.s4;
+
+                                    HorizontalLayout {
+                                        spacing: Space.s8;
+                                        alignment: start;
+
+                                        NeonToggle {
+                                            text: "";
+                                            checked: entry.marked;
+                                            toggled => {
+                                                root.set-marked(entry.id, self.checked);
+                                            }
+                                        }
+
+                                        Text {
+                                            text: entry.created-at;
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.caption;
+                                            color: Palette.ink-3;
+                                            vertical-alignment: center;
+                                        }
+
+                                        StatusChip {
+                                            text: entry.source;
+                                            dot-color: entry.source == "Auto" ? Accent.a : Palette.neon-violet;
+                                        }
+
+                                        if entry.process-name != "": Text {
+                                            text: entry.process-name;
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.caption;
+                                            color: Palette.ink-1;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: entry.model-id;
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.caption;
+                                            color: Palette.ink-2;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        if entry.reverted: Text {
+                                            text: "Reverted";
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.caption;
+                                            color: Palette.warn;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    // Preview line: strikethrough original -> fixed
+                                    HorizontalLayout {
+                                        spacing: Space.s8;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            height: orig-prev.preferred-height;
+                                            orig-prev := Text {
+                                                text: entry.original-preview;
+                                                font-family: Palette.font-ui;
+                                                font-size: Type.body;
+                                                color: Palette.ink-2;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                x: 0;
+                                                y: parent.height / 2;
+                                                width: parent.width;
+                                                height: 1px;
+                                                background: Palette.ink-2.with-alpha(0.7);
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "→";
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.body;
+                                            color: Palette.ink-2;
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: entry.fixed-preview;
+                                            font-family: Palette.font-ui;
+                                            font-size: Type.body;
+                                            color: Palette.ink-1;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Space.s4;
+                                    alignment: end;
+
+                                    NeonButton {
+                                        text: "Copy original";
+                                        kind: "secondary";
+                                        clicked => {
+                                            root.copy-text(entry.original-full);
+                                        }
+                                    }
+
+                                    NeonButton {
+                                        text: "Copy fixed";
+                                        kind: "secondary";
+                                        clicked => {
+                                            root.copy-text(entry.fixed-full);
+                                        }
+                                    }
+
+                                    NeonButton {
+                                        text: "Delete";
+                                        kind: "danger";
+                                        clicked => {
+                                            root.delete-entry(entry.id);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Expanded word-level diff view
+                            if root.expanded-id == entry.id: Rectangle {
+                                background: Palette.stone-950;
+                                border-radius: Palette.r-sm;
+                                border-width: 1px;
+                                border-color: Palette.stone-700;
+
+                                VerticalLayout {
+                                    padding: Space.s12;
+                                    spacing: Space.s8;
+
+                                    Text {
+                                        text: "Original";
+                                        font-family: Palette.font-ui;
+                                        font-size: Type.caption;
+                                        font-weight: 600;
+                                        color: Palette.ink-2;
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        for line in entry.orig-lines: HorizontalLayout {
+                                            spacing: 4px;
+                                            alignment: start;
+                                            for tok in line: Rectangle {
+                                                height: tok-o.preferred-height;
+                                                background: tok.changed ? #ef4444.with-alpha(0.18) : transparent;
+                                                border-radius: 3px;
+                                                tok-o := Text {
+                                                    text: tok.text;
+                                                    font-family: Palette.font-ui;
+                                                    font-size: Type.body;
+                                                    color: tok.changed ? #fca5a5 : Palette.ink-2;
+                                                }
+                                                if tok.changed: Rectangle {
+                                                    x: 0;
+                                                    y: parent.height / 2;
+                                                    width: parent.width;
+                                                    height: 1px;
+                                                    background: #fca5a5;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Fixed";
+                                        font-family: Palette.font-ui;
+                                        font-size: Type.caption;
+                                        font-weight: 600;
+                                        color: Palette.ink-2;
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        for line in entry.fixed-lines: HorizontalLayout {
+                                            spacing: 4px;
+                                            alignment: start;
+                                            for tok in line: Rectangle {
+                                                height: tok-f.preferred-height;
+                                                background: tok.changed ? #22c55e.with-alpha(0.18) : transparent;
+                                                border-radius: 3px;
+                                                tok-f := Text {
+                                                    text: tok.text;
+                                                    font-family: Palette.font-ui;
+                                                    font-size: Type.body;
+                                                    color: tok.changed ? #86efac : Palette.ink-1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pagination footer
+        HorizontalLayout {
+            spacing: Space.s12;
+            alignment: space-between;
+
+            NeonButton {
+                text: "Prev";
+                kind: "secondary";
+                enabled: root.has-prev;
+                clicked => {
+                    root.prev-page();
+                }
+            }
+
+            Text {
+                text: "Page " + (root.current-page + 1);
+                font-family: Palette.font-ui;
+                font-size: Type.body;
+                color: Palette.ink-2;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+
+            NeonButton {
+                text: "Next";
+                kind: "secondary";
+                enabled: root.has-next;
+                clicked => {
+                    root.next-page();
+                }
+            }
+        }
+    }
+
+    // Inline confirm modal for Clear all
+    confirm-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.confirm-clear-open;
+
+        key-pressed(event) => {
+            if root.confirm-clear-open && event.text == Key.Escape {
+                root.confirm-clear-open = false;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if root.confirm-clear-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0C0A09CC;
+
+        animate opacity { duration: Motion.micro; }
+
+        TouchArea {}
+
+        GlassPanel {
+            width: 360px;
+            active-glow: true;
+
+            VerticalLayout {
+                padding: Space.s16;
+                spacing: Space.s12;
+
+                Text {
+                    text: "Clear all fix history?";
+                    font-family: Palette.font-ui;
+                    font-size: Type.heading;
+                    font-weight: 600;
+                    color: Palette.ink-1;
+                }
+
+                Text {
+                    text: "This permanently removes all saved fix history from this PC and shrinks the database.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    alignment: end;
+
+                    NeonButton {
+                        text: "Cancel";
+                        kind: "secondary";
+                        clicked => {
+                            root.confirm-clear-open = false;
+                        }
+                    }
+
+                    NeonButton {
+                        text: "Confirm";
+                        kind: "danger";
+                        clicked => {
+                            root.confirm-clear-open = false;
+                            root.clear-all-history();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

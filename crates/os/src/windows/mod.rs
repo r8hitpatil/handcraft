@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub mod activity;
 pub mod autostart;
+pub mod backdrop;
 pub mod bridge;
 pub mod clipboard;
 pub mod focus;

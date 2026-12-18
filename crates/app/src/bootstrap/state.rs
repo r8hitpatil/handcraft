@@ -13,6 +13,7 @@ use handcraft_core::db::Db;
 use handcraft_core::engine_config::{EngineChoice, EngineConfigStore, Readiness};
 use handcraft_core::error::CoreError;
 use handcraft_core::hardware::HardwareProbe;
+use handcraft_core::history::{DefaultHistoryService, HistoryService, SqliteHistoryStore};
 use handcraft_core::inference::{
     ApiConfig, CommandHook, InferenceEngine, ModelConfig, SwitchableEngine, WorkerEngine,
 };
@@ -62,6 +63,8 @@ pub struct AppState {
     pub settings: Arc<dyn SettingsStore>,
     /// Encrypted suggestion cache service.
     pub cache: Arc<dyn CacheService>,
+    /// Encrypted fix history service.
+    pub history: Arc<dyn HistoryService>,
     /// Active inference engine (local worker or connected API).
     pub engine: Arc<dyn InferenceEngine>,
     /// The switchable engine behind [`Self::engine`].
@@ -78,6 +81,8 @@ pub struct AppState {
     pub quiet_until: Mutex<std::time::Instant>,
     /// Auto mode controller, set once the UI exists.
     pub auto: std::sync::OnceLock<Arc<handcraft_core::autofix::AutoFixController>>,
+    /// Counts cache/history writes to trigger periodic storage cleanup every 20 writes.
+    pub storage_writes: std::sync::atomic::AtomicU64,
     /// Installed model manager.
     pub models: Arc<dyn ModelManager>,
     /// Writing assist orchestrator.
@@ -105,6 +110,11 @@ impl AppState {
         let vault = adapters.vault;
         let cache: Arc<dyn CacheService> =
             Arc::new(DefaultCacheService::new(cache_store, Arc::clone(&vault)));
+        let history_store = Arc::new(SqliteHistoryStore::new(Arc::clone(&db)));
+        let history: Arc<dyn HistoryService> = Arc::new(DefaultHistoryService::new(
+            history_store,
+            Arc::clone(&vault),
+        ));
         let engine_cfg = Arc::new(EngineConfigStore::new(
             Arc::clone(&settings),
             Arc::clone(&vault),
@@ -157,6 +167,7 @@ impl AppState {
             db,
             settings,
             cache,
+            history,
             engine,
             switch,
             engine_cfg,
@@ -165,6 +176,7 @@ impl AppState {
             prefs_cache: RwLock::new(initial_prefs),
             quiet_until: Mutex::new(std::time::Instant::now()),
             auto: std::sync::OnceLock::new(),
+            storage_writes: std::sync::atomic::AtomicU64::new(0),
             models,
             assist,
             autostart: adapters.autostart,
@@ -201,6 +213,51 @@ impl AppState {
             None => self.active_model_config(),
         };
         self.assist.set_model(model);
+    }
+
+    /// Returns the currently active model ID (local or API), or `"unknown"`.
+    pub fn current_model_id(&self) -> String {
+        if self.switch.active_api().is_some()
+            && let Some(cfg) = self.api_model_config()
+        {
+            return cfg.id;
+        }
+        self.active_model_config()
+            .map(|c| c.id)
+            .unwrap_or_else(|| "unknown".to_string())
+    }
+
+    /// Runs storage cleanup using the current preferences.
+    pub fn run_storage_cleanup(
+        &self,
+    ) -> Result<handcraft_core::storage_cleaner::CleanReport, handcraft_core::db::DbError> {
+        let prefs = self.prefs_now();
+        let limit_bytes = u64::from(prefs.storage_limit_mb.clamp(20, 50)) * 1024 * 1024;
+        handcraft_core::storage_cleaner::clean_storage(
+            &self.db,
+            handcraft_core::storage_cleaner::CleanOptions {
+                auto_clean: prefs.storage_auto_clean,
+                limit_bytes,
+                only_marked: prefs.clean_only_marked,
+                history_max_days: prefs.history_max_days,
+            },
+        )
+    }
+
+    /// Increments the write counter and schedules background cleanup every 20 writes.
+    pub fn record_storage_write_and_maybe_clean(self: &Arc<Self>) {
+        let count = self
+            .storage_writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if count.is_multiple_of(20) {
+            let st = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = st.run_storage_cleanup() {
+                    tracing::warn!(error = %err, "periodic storage cleanup failed");
+                }
+            });
+        }
     }
 
     fn api_model_config(&self) -> Option<ModelConfig> {

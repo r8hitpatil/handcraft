@@ -1,0 +1,49 @@
+// Thin (2px) rainbow ring around a 14px circle.
+// Fills clockwise with `progress` (0..1), and spins when `spinning` is true.
+export component RainbowRing inherits Rectangle {
+    in property <float> progress: 1.0;
+    in property <bool> spinning: false;
+    in property <int> tick: 0;
+    in property <bool> reduced-motion: false;
+
+    width: 22px;
+    height: 22px;
+    background: transparent;
+
+    property <[color]> rainbow: [
+        #ff5f6d,
+        #ff8f6b,
+        #ffc371,
+        #f9f871,
+        #a3e635,
+        #4ade80,
+        #2dd4bf,
+        #38bdf8,
+        #60a5fa,
+        #818cf8,
+        #c084fc,
+        #e879f9,
+    ];
+
+    ring-container := Rectangle {
+        width: 18px;
+        height: 18px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: transparent;
+        transform-rotation: root.spinning && !root.reduced-motion ? root.tick * 12deg : 0deg;
+
+        for seg[idx] in root.rainbow: Rectangle {
+            property <angle> a: idx * 30deg - 90deg;
+            x: parent.width / 2 + 7.5px * cos(a) - self.width / 2;
+            y: parent.height / 2 + 7.5px * sin(a) - self.height / 2;
+            width: 3px;
+            height: 2.2px;
+            border-radius: 1px;
+            transform-rotation: a + 90deg;
+            background: seg;
+            opacity: clamp(root.progress * 12.0 - idx, 0.08, 1.0);
+        }
+    }
+}
+

@@ -26,6 +26,31 @@ pub mod linux;
 pub use data_dir::resolve_data_dir;
 pub use error::OsError;
 
+/// Applies Windows 11 acrylic backdrop to `hwnd`, returning `false` if unsupported.
+pub fn apply_acrylic(hwnd: isize) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::backdrop::apply_acrylic(hwnd)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Returns `true` when the OS prefers reduced motion.
+pub fn prefers_reduced_motion() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::backdrop::prefers_reduced_motion()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Bundle of OS-specific adapters for the current platform.
 pub struct Adapters {
     /// Text capture and replacement bridge.

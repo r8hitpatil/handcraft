@@ -1,0 +1,151 @@
+import { Accent } from "../../theme.slint";
+import { PlasmaWave } from "typing_0_plasma_wave.slint";
+import { NeonSpectrum } from "typing_1_neon_spectrum.slint";
+import { HoloScanline } from "typing_2_holo_scanline.slint";
+import { ParticleStream } from "typing_3_particle_stream.slint";
+import { DnaHelix } from "typing_4_dna_helix.slint";
+import { GlitchBars } from "typing_5_glitch_bars.slint";
+import { EnergyRibbon } from "typing_6_energy_ribbon.slint";
+import { PulseGrid } from "typing_7_pulse_grid.slint";
+import { ReactorCore } from "loading_0_reactor_core.slint";
+import { QuantumOrbit } from "loading_1_quantum_orbit.slint";
+import { HyperSweepBar } from "loading_2_hyper_sweep.slint";
+import { HoloScanner } from "loading_3_holo_scanner.slint";
+import { NeonHeartbeat } from "loading_4_neon_heartbeat.slint";
+import { AuroraFlow } from "loading_5_aurora_flow.slint";
+import { HexCharge } from "loading_6_hex_charge.slint";
+import { WarpTunnel } from "loading_7_warp_tunnel.slint";
+
+// Shared feedback indicator: switches between the 8 typing styles and 8 loading styles
+// using a single 16 ms Timer that only runs while visible.
+export component FeedbackIndicator inherits Rectangle {
+    // "none" | "typing" | "loading"
+    in property <string> mode: "none";
+    in property <int> typing-style: 0;
+    in property <int> loading-style: 0;
+    in property <float> typing-opacity: 0.7;
+    in property <float> loading-opacity: 1.0;
+    in property <float> progress: 0.0;
+    in property <bool> reduced-motion: false;
+    in property <bool> preview-loop: false;
+    in property <color> accent: Accent.a;
+
+    width: 112px;
+    height: 22px;
+    background: transparent;
+
+    property <float> t: 0.0;
+    property <float> loop-progress: root.preview-loop ? ((root.t * 0.45) - floor(root.t * 0.45)) : root.progress;
+
+    Timer {
+        running: root.mode != "none" && !root.reduced-motion;
+        interval: 16ms;
+        triggered => {
+            root.t += 0.016;
+        }
+    }
+
+    property <float> active-t: root.reduced-motion ? 0.0 : root.t;
+    property <int> frame: mod(Math.round(active-t * 30), 32);
+    property <int> frame-x: mod(frame, 8) * 96;
+    property <int> frame-y: floor(frame / 8) * 24;
+
+    if root.mode == "typing" && root.typing-style == 0: PlasmaWave {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 1: NeonSpectrum {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 2: HoloScanline {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 3: ParticleStream {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 4: DnaHelix {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 5: GlitchBars {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 6: EnergyRibbon {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 7: PulseGrid {
+        x: (parent.width - self.width) / 2;
+        t: active-t; accent: root.accent; strength: root.typing-opacity;
+    }
+    if root.mode == "typing" && root.typing-style == 8: Image {
+        x: (parent.width - self.width) / 2;
+        width: 96px; height: 22px;
+        opacity: root.typing-opacity;
+        source: @image-url("../../../assets/anim/typing_8_nebula_wave.png");
+        source-clip-x: frame-x; source-clip-y: frame-y;
+        source-clip-width: 96; source-clip-height: 24;
+    }
+    if root.mode == "typing" && root.typing-style == 9: Image {
+        x: (parent.width - self.width) / 2;
+        width: 96px; height: 22px;
+        opacity: root.typing-opacity;
+        source: @image-url("../../../assets/anim/typing_9_cyber_sparks.png");
+        source-clip-x: frame-x; source-clip-y: frame-y;
+        source-clip-width: 96; source-clip-height: 24;
+    }
+
+    if root.mode == "loading" && root.loading-style == 0: ReactorCore {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 1: QuantumOrbit {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 2: HyperSweepBar {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 3: HoloScanner {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 4: NeonHeartbeat {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 5: AuroraFlow {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 6: HexCharge {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 7: WarpTunnel {
+        x: (parent.width - self.width) / 2;
+        t: active-t; progress: loop-progress; accent: root.accent; strength: root.loading-opacity;
+    }
+    if root.mode == "loading" && root.loading-style == 8: Image {
+        x: (parent.width - self.width) / 2;
+        width: 96px; height: 22px;
+        opacity: root.loading-opacity;
+        source: @image-url("../../../assets/anim/loading_8_prism_vortex.png");
+        source-clip-x: frame-x; source-clip-y: frame-y;
+        source-clip-width: 96; source-clip-height: 24;
+    }
+    if root.mode == "loading" && root.loading-style == 9: Image {
+        x: (parent.width - self.width) / 2;
+        width: 96px; height: 22px;
+        opacity: root.loading-opacity;
+        source: @image-url("../../../assets/anim/loading_9_starlight_ring.png");
+        source-clip-x: frame-x; source-clip-y: frame-y;
+        source-clip-width: 96; source-clip-height: 24;
+    }
+}
+

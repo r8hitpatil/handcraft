@@ -1,0 +1,30 @@
+// Loading Style 7: Warp tunnel — 5 concentric rounded frames scaling outward and fading.
+export component WarpTunnel inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 64px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <[color]> hues: [#22D3EE, #A78BFA, #F472B6, #A3E635, #FBBF24];
+
+    for i in 5: Rectangle {
+        property <float> phase: (root.t * (0.9 + root.progress * 0.6) + i * 0.2) - floor(root.t * (0.9 + root.progress * 0.6) + i * 0.2);
+        property <length> w: 12px + phase * 48px;
+        property <length> h: 6px + phase * 14px;
+        x: (parent.width - w) / 2;
+        y: (parent.height - h) / 2;
+        width: w;
+        height: h;
+        border-radius: 3px;
+        border-width: 1.5px;
+        border-color: hues[i];
+        background: hues[i].with-alpha(0.08);
+        opacity: 1.0 - phase;
+    }
+}
+

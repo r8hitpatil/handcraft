@@ -1,0 +1,679 @@
+import { LineEdit } from "std-widgets.slint";
+import { Palette, Accent, SoundFx, Type, Space, Motion } from "../theme.slint";
+
+// Futuristic dark glassmorphic container with gradient border, inner top light, and drop shadow.
+export component GlassPanel inherits Rectangle {
+    in property <bool> active-glow: false;
+    in property <bool> hover-pop: false;
+    in property <length> corner-radius: Palette.r-md;
+    in property <int> stagger-index: -1;
+    in property <bool> anim-tick: false;
+
+    private property <bool> entered: root.stagger-index < 0 || SoundFx.reduced-motion || root.anim-tick;
+
+    border-radius: root.corner-radius;
+    background: root.hover-pop && panel-hover.has-hover ? Palette.glass-hover : Palette.glass-fill;
+    border-width: 1px;
+    border-color: root.active-glow
+        ? @linear-gradient(135deg, Accent.a 0%, Accent.b 100%)
+        : (root.hover-pop && panel-hover.has-hover
+            ? Accent.a.with-alpha(0.45)
+            : @linear-gradient(145deg, Palette.glass-edge 0%, Palette.glass-edge-bottom 100%));
+
+    drop-shadow-blur: root.active-glow ? 18px : 24px;
+    drop-shadow-color: root.active-glow ? Accent.a.with-alpha(0.22) : #000000.with-alpha(0.45);
+    drop-shadow-offset-y: root.active-glow ? 6px : 12px;
+
+    transform-scale: (root.hover-pop && panel-hover.has-hover && !SoundFx.reduced-motion) ? 1.01 : 1.0;
+    opacity: root.entered ? 1.0 : 0.0;
+
+    animate opacity {
+        duration: SoundFx.reduced-motion ? 0ms : Motion.settle;
+        delay: root.stagger-index > 0 ? Math.min(root.stagger-index, 10) * 40ms : 0ms;
+    }
+    animate transform-scale { duration: Motion.settle; easing: ease-out; }
+    animate background { duration: Motion.micro; }
+
+    panel-hover := TouchArea {
+        enabled: root.hover-pop;
+        z: -1;
+    }
+
+    // 1px top inner highlight
+    Rectangle {
+        x: root.corner-radius / 2;
+        y: 0;
+        width: parent.width - root.corner-radius;
+        height: 1px;
+        background: @linear-gradient(90deg, Palette.glass-highlight 0%, transparent 100%);
+    }
+
+    @children
+}
+
+// Animated deep-space backdrop with drifting radial orbs and a subtle 24px dot grid.
+export component SpaceBackdrop inherits Rectangle {
+    in property <bool> acrylic: false;
+    in property <bool> window-active: true;
+
+    private property <float> t: 0.0;
+
+    background: @linear-gradient(180deg,
+        Palette.space-top.with-alpha(root.acrylic ? 0.70 : 1.0) 0%,
+        Palette.space-bottom.with-alpha(root.acrylic ? 0.70 : 1.0) 100%);
+    clip: true;
+
+    Timer {
+        running: root.window-active && !SoundFx.reduced-motion;
+        interval: 33ms;
+        triggered => {
+            root.t += 0.033;
+        }
+    }
+
+    // Drifting Orb 1 (Violet)
+    Rectangle {
+        x: parent.width * (0.15 + 0.12 * Math.sin(root.t * 0.22 * 1rad)) - self.width / 2;
+        y: parent.height * (0.20 + 0.10 * Math.cos(root.t * 0.18 * 1rad)) - self.height / 2;
+        width: 440px;
+        height: 440px;
+        border-radius: 220px;
+        background: @radial-gradient(circle, Palette.neon-violet.with-alpha(0.09) 0%, transparent 70%);
+    }
+
+    // Drifting Orb 2 (Cyan)
+    Rectangle {
+        x: parent.width * (0.80 + 0.10 * Math.cos(root.t * 0.19 * 1rad)) - self.width / 2;
+        y: parent.height * (0.30 + 0.14 * Math.sin(root.t * 0.15 * 1rad)) - self.height / 2;
+        width: 400px;
+        height: 400px;
+        border-radius: 200px;
+        background: @radial-gradient(circle, Palette.neon-cyan.with-alpha(0.07) 0%, transparent 70%);
+    }
+
+    // Drifting Orb 3 (Magenta)
+    Rectangle {
+        x: parent.width * (0.50 + 0.14 * Math.sin(root.t * 0.13 * 1rad + 1.2rad)) - self.width / 2;
+        y: parent.height * (0.82 + 0.10 * Math.cos(root.t * 0.16 * 1rad)) - self.height / 2;
+        width: 460px;
+        height: 460px;
+        border-radius: 230px;
+        background: @radial-gradient(circle, Palette.neon-magenta.with-alpha(0.06) 0%, transparent 70%);
+    }
+}
+
+// Capsule tab bar with a sliding jelly puck, rotating neon border, pulsing glow, and Path icons.
+export component NeonTabBar inherits Rectangle {
+    in-out property <string> active-tab: "models";
+    in property <bool> window-active: true;
+    callback select-tab(string);
+
+    private property <float> spin: 0.0;
+    private property <float> pulse: 0.0;
+    private property <length> tab-w: 118px;
+    private property <int> active-idx: root.active-tab == "models" ? 0
+        : root.active-tab == "cache" ? 1
+        : root.active-tab == "history" ? 2 : 3;
+
+    height: 44px;
+    width: 4 * root.tab-w + 16px;
+    border-radius: 22px;
+    background: Palette.glass-fill;
+    border-width: 1px;
+    border-color: Palette.glass-edge;
+
+    Timer {
+        running: root.window-active && !SoundFx.reduced-motion;
+        interval: 33ms;
+        triggered => {
+            root.spin += 0.033;
+            root.pulse = 0.5 + 0.5 * Math.sin(root.spin * 3.14 * 1rad);
+        }
+    }
+
+    // Sliding jelly puck with rotating neon border + pulsing outer glow
+    puck := Rectangle {
+        x: 4px + root.active-idx * (root.tab-w + 2px);
+        y: 4px;
+        width: root.tab-w;
+        height: 36px;
+        border-radius: 18px;
+        background: @linear-gradient(135deg, Accent.a.with-alpha(0.20) 0%, Accent.b.with-alpha(0.18) 100%);
+        border-width: 1.5px;
+        border-color: @linear-gradient(root.spin * 90deg, Accent.a 0%, Accent.b 50%, Accent.a 100%);
+        drop-shadow-blur: 16px;
+        drop-shadow-color: Accent.a.with-alpha(0.30 + 0.30 * root.pulse);
+
+        animate x {
+            duration: SoundFx.reduced-motion ? 0ms : Motion.jelly;
+            easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+    }
+
+    HorizontalLayout {
+        x: 4px;
+        y: 4px;
+        spacing: 2px;
+
+        // Models tab
+        Rectangle {
+            width: root.tab-w;
+            height: 36px;
+            t0 := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    SoundFx.play("tab");
+                    root.select-tab("models");
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2 - (t0.has-hover ? 2px : 0px);
+                    animate y { duration: Motion.micro; }
+                    stroke: root.active-tab == "models" || t0.has-hover ? Accent.a : Palette.ink-2;
+                    stroke-width: 1.6px;
+                    commands: "M 7 1.5 L 12.5 4.5 L 12.5 9.5 L 7 12.5 L 1.5 9.5 L 1.5 4.5 Z M 7 12.5 L 7 7 M 7 7 L 12.5 4.5 M 7 7 L 1.5 4.5";
+                }
+                Text {
+                    text: "Models";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    font-weight: root.active-tab == "models" ? 600 : 500;
+                    color: root.active-tab == "models" || t0.has-hover ? Palette.ink-1 : Palette.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Cache tab
+        Rectangle {
+            width: root.tab-w;
+            height: 36px;
+            t1 := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    SoundFx.play("tab");
+                    root.select-tab("cache");
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2 - (t1.has-hover ? 2px : 0px);
+                    animate y { duration: Motion.micro; }
+                    stroke: root.active-tab == "cache" || t1.has-hover ? Accent.a : Palette.ink-2;
+                    stroke-width: 1.6px;
+                    commands: "M 2 4 C 2 2.5 12 2.5 12 4 C 12 5.5 2 5.5 2 4 Z M 2 4 L 2 10 C 2 11.5 12 11.5 12 10 L 12 4 M 2 7 C 2 8.5 12 8.5 12 7";
+                }
+                Text {
+                    text: "Cache";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    font-weight: root.active-tab == "cache" ? 600 : 500;
+                    color: root.active-tab == "cache" || t1.has-hover ? Palette.ink-1 : Palette.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // History tab
+        Rectangle {
+            width: root.tab-w;
+            height: 36px;
+            t2 := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    SoundFx.play("tab");
+                    root.select-tab("history");
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2 - (t2.has-hover ? 2px : 0px);
+                    animate y { duration: Motion.micro; }
+                    stroke: root.active-tab == "history" || t2.has-hover ? Accent.a : Palette.ink-2;
+                    stroke-width: 1.6px;
+                    commands: "M 7 2 A 5 5 0 1 1 6.9 2 Z M 7 4.2 L 7 7.2 L 9.5 8.5";
+                }
+                Text {
+                    text: "History";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    font-weight: root.active-tab == "history" ? 600 : 500;
+                    color: root.active-tab == "history" || t2.has-hover ? Palette.ink-1 : Palette.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Settings tab
+        Rectangle {
+            width: root.tab-w;
+            height: 36px;
+            t3 := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    SoundFx.play("tab");
+                    root.select-tab("settings");
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2 - (t3.has-hover ? 2px : 0px);
+                    animate y { duration: Motion.micro; }
+                    stroke: root.active-tab == "settings" || t3.has-hover ? Accent.a : Palette.ink-2;
+                    stroke-width: 1.6px;
+                    commands: "M 7 4.5 A 2.5 2.5 0 1 1 6.9 4.5 Z M 7 1.2 L 7 2.8 M 7 11.2 L 7 12.8 M 1.2 7 L 2.8 7 M 11.2 7 L 12.8 7 M 2.9 2.9 L 4 4 M 10 10 L 11.1 11.1 M 11.1 2.9 L 10 4 M 4 10 L 2.9 11.1";
+                }
+                Text {
+                    text: "Settings";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    font-weight: root.active-tab == "settings" ? 600 : 500;
+                    color: root.active-tab == "settings" || t3.has-hover ? Palette.ink-1 : Palette.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// 40x22 neon glass toggle with jelly overshoot thumb.
+export component NeonToggle inherits HorizontalLayout {
+    in-out property <bool> checked: false;
+    in property <string> text: "";
+    in property <bool> enabled: true;
+    callback toggled();
+
+    spacing: Space.s8;
+    alignment: start;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    track := Rectangle {
+        width: 40px;
+        height: 22px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 11px;
+        background: root.checked
+            ? @linear-gradient(135deg, Accent.a 0%, Accent.b 100%)
+            : Palette.glass-fill;
+        border-width: 1px;
+        border-color: root.checked ? Accent.a : Palette.glass-edge;
+        drop-shadow-blur: root.checked ? 12px : 0px;
+        drop-shadow-color: root.checked ? Accent.a.with-alpha(0.45) : transparent;
+
+        animate background { duration: Motion.micro; }
+
+        thumb := Rectangle {
+            x: root.checked ? 20px : 3px;
+            y: 3px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: #FFFFFF;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #000000.with-alpha(0.45);
+            animate x {
+                duration: SoundFx.reduced-motion ? 0ms : Motion.jelly;
+                easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+            }
+        }
+
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                root.checked = !root.checked;
+                SoundFx.play(root.checked ? "toggle-on" : "toggle-off");
+                root.toggled();
+            }
+        }
+    }
+
+    if root.text != "": Text {
+        text: root.text;
+        font-family: Palette.font-ui;
+        font-size: Type.body;
+        color: Palette.ink-1;
+        vertical-alignment: center;
+        wrap: word-wrap;
+
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                root.checked = !root.checked;
+                SoundFx.play(root.checked ? "toggle-on" : "toggle-off");
+                root.toggled();
+            }
+        }
+    }
+}
+
+// Glass slider with neon gradient fill, scaling glowing thumb, and floating value bubble while dragging.
+export component NeonSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in-out property <float> value: 50;
+    callback changed(float);
+
+    private property <float> frac: clamp((root.value - root.minimum) / Math.max(0.0001, root.maximum - root.minimum), 0.0, 1.0);
+    private property <bool> dragging: area.pressed;
+
+    height: 28px;
+    min-width: 120px;
+    background: transparent;
+
+    // Glass track
+    Rectangle {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 16px;
+        height: 6px;
+        border-radius: 3px;
+        background: Palette.glass-fill;
+        border-width: 1px;
+        border-color: Palette.glass-edge;
+
+        // Neon gradient fill
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.frac;
+            height: parent.height;
+            border-radius: 3px;
+            background: @linear-gradient(90deg, Accent.a 0%, Accent.b 100%);
+        }
+    }
+
+    // Floating value bubble while dragging
+    if root.dragging: Rectangle {
+        x: clamp(8px + (parent.width - 16px) * root.frac - self.width / 2, 0px, parent.width - self.width);
+        y: -22px;
+        width: bubble-txt.preferred-width + 12px;
+        height: 20px;
+        border-radius: 6px;
+        background: Palette.space-bottom;
+        border-width: 1px;
+        border-color: Accent.a;
+        bubble-txt := Text {
+            text: Math.round(root.value);
+            font-family: Palette.font-ui;
+            font-size: Type.caption;
+            font-weight: 600;
+            color: Palette.ink-1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Glowing thumb
+    Rectangle {
+        x: 8px + (parent.width - 16px) * root.frac - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #FFFFFF;
+        border-width: 2px;
+        border-color: Accent.a;
+        transform-scale: root.dragging && !SoundFx.reduced-motion ? 1.2 : 1.0;
+        drop-shadow-blur: root.dragging ? 14px : 8px;
+        drop-shadow-color: Accent.a.with-alpha(0.65);
+        animate transform-scale { duration: Motion.micro; }
+    }
+
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        function update-from-x(mx: length) {
+            let ratio = clamp((mx - 8px) / Math.max(1px, root.width - 16px), 0.0, 1.0);
+            let raw = root.minimum + ratio * (root.maximum - root.minimum);
+            let snapped = root.step > 0 ? Math.round((raw - root.minimum) / root.step) * root.step + root.minimum : raw;
+            let clamped = clamp(snapped, root.minimum, root.maximum);
+            if (clamped != root.value) {
+                root.value = clamped;
+                root.changed(clamped);
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                update-from-x(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                update-from-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+// Glass dropdown with unfolding GlassPanel menu and neon left highlight bar.
+export component NeonComboBox inherits Rectangle {
+    in property <[string]> model: [];
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    height: 36px;
+    min-width: 140px;
+    background: face.has-hover ? Palette.glass-hover : Palette.glass-fill;
+    border-radius: Palette.r-sm;
+    border-width: 1px;
+    border-color: face.has-hover ? Palette.ink-3 : Palette.glass-edge;
+    opacity: root.enabled ? 1.0 : 0.45;
+    animate background { duration: Motion.micro; }
+
+    HorizontalLayout {
+        padding-left: Space.s12;
+        padding-right: Space.s12;
+        spacing: Space.s8;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+            font-family: Palette.font-ui;
+            font-size: Type.body;
+            color: Palette.ink-1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 10px;
+            Path {
+                width: 10px;
+                height: 6px;
+                y: (parent.height - self.height) / 2;
+                stroke: Palette.ink-2;
+                stroke-width: 1.5px;
+                commands: "M 1 1 L 5 5 L 9 1";
+            }
+        }
+    }
+
+    face := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            SoundFx.play("click");
+            pop.show();
+        }
+    }
+
+    // A real popup: opaque, drawn above everything, closes on any outside click.
+    pop := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        height: Math.min(root.model.length, 8) * 32px + 10px;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: #15132A;
+            border-radius: Palette.r-sm;
+            border-width: 1px;
+            border-color: #FFFFFF.with-alpha(0.16);
+            clip: true;
+
+            Flickable {
+                content-height: root.model.length * 32px + 10px;
+                VerticalLayout {
+                    padding: 5px;
+                    for opt[idx] in root.model: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: item-touch.has-hover ? #FFFFFF.with-alpha(0.10)
+                            : idx == root.current-index ? Accent.a.with-alpha(0.14) : transparent;
+
+                        Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text: opt;
+                            font-family: Palette.font-ui;
+                            font-size: Type.body;
+                            color: idx == root.current-index ? Accent.a : Palette.ink-1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        item-touch := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => {
+                                root.current-index = idx;
+                                SoundFx.play("click");
+                                root.selected(idx);
+                                pop.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Glass input field. The neon edge appears only while it has focus.
+export component NeonInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
+    callback edited(string);
+
+    height: 36px;
+    border-radius: Palette.r-sm;
+    background: edit.has-focus ? Palette.glass-hover : Palette.glass-fill;
+    border-width: 1px;
+    border-color: edit.has-focus ? Accent.a : Palette.glass-edge;
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+    animate background, border-color { duration: Motion.micro; }
+
+    if root.text == "" && !edit.has-focus: Text {
+        x: Space.s12;
+        width: parent.width - 2 * Space.s12;
+        height: parent.height;
+        text: root.placeholder-text;
+        font-family: Palette.font-ui;
+        font-size: Type.body;
+        color: Palette.ink-3;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    edit := TextInput {
+        x: Space.s12;
+        width: parent.width - 2 * Space.s12;
+        height: parent.height;
+        text <=> root.text;
+        input-type: root.input-type;
+        enabled: root.enabled;
+        single-line: true;
+        vertical-alignment: center;
+        font-family: Palette.font-ui;
+        font-size: Type.body;
+        color: Palette.ink-1;
+        selection-background-color: Accent.a.with-alpha(0.40);
+        edited => { root.edited(self.text); }
+    }
+}
+
+// Small capsule with a neon dot ("Active" pulses).
+export component StatusChip inherits Rectangle {
+    in property <string> text: "";
+    in property <color> dot-color: Accent.a;
+    in property <bool> active: false;
+
+    height: 22px;
+    width: lay.preferred-width;
+    border-radius: 11px;
+    background: root.dot-color.with-alpha(0.12);
+    border-width: 1px;
+    border-color: root.dot-color.with-alpha(0.45);
+
+    lay := HorizontalLayout {
+        padding-left: Space.s8;
+        padding-right: Space.s8;
+        spacing: 6px;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: root.dot-color;
+            drop-shadow-blur: root.active ? 8px : 0px;
+            drop-shadow-color: root.dot-color;
+        }
+
+        Text {
+            text: root.text;
+            font-family: Palette.font-ui;
+            font-size: Type.caption;
+            font-weight: 600;
+            color: Palette.ink-1;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Download progress bar with neon gradient fill and moving shimmer highlight.
+export component ProgressBar inherits Rectangle {
+    in property <float> progress: 0.0; // 0.0..1.0
+
+    height: 8px;
+    border-radius: 4px;
+    background: Palette.glass-fill;
+    border-width: 1px;
+    border-color: Palette.glass-edge;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width * clamp(root.progress, 0.0, 1.0);
+        height: parent.height;
+        border-radius: 4px;
+        background: @linear-gradient(90deg, Accent.a 0%, Accent.b 100%);
+        animate width { duration: Motion.micro; }
+    }
+}
+

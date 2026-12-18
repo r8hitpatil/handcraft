@@ -1,0 +1,54 @@
+// Typing Style 6: Energy ribbon — undulating gradient ribbon with a white highlight sweep.
+export component EnergyRibbon inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 100px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <float> sweep: (root.t * 0.65) - floor(root.t * 0.65);
+
+    // Layer 1: Wide soft glow ribbon
+    Path {
+        width: 100px;
+        height: 22px;
+        stroke: root.accent.with-alpha(0.25);
+        stroke-width: 8px;
+        fill: transparent;
+        MoveTo { x: 4; y: 11 + 4 * sin((root.t * 3.5) * 1rad); }
+        CubicTo {
+            control-1-x: 34; control-1-y: 11 - 6 * sin((root.t * 3.5 + 1.2) * 1rad);
+            control-2-x: 66; control-2-y: 11 + 6 * sin((root.t * 3.5 + 2.4) * 1rad);
+            x: 96; y: 11 - 4 * sin((root.t * 3.5 + 3.1) * 1rad);
+        }
+    }
+
+    // Layer 2: Core gradient ribbon
+    Path {
+        width: 100px;
+        height: 22px;
+        stroke: @linear-gradient(90deg, root.accent 0%, #A78BFA 50%, #F472B6 100%);
+        stroke-width: 3.5px;
+        fill: transparent;
+        MoveTo { x: 4; y: 11 + 4 * sin((root.t * 3.5) * 1rad); }
+        CubicTo {
+            control-1-x: 34; control-1-y: 11 - 6 * sin((root.t * 3.5 + 1.2) * 1rad);
+            control-2-x: 66; control-2-y: 11 + 6 * sin((root.t * 3.5 + 2.4) * 1rad);
+            x: 96; y: 11 - 4 * sin((root.t * 3.5 + 3.1) * 1rad);
+        }
+    }
+
+    // Layer 3: White highlight sweep
+    Rectangle {
+        x: 4px + sweep * 82px;
+        y: 9px + 3px * sin((root.t * 3.5 + sweep * 3.14) * 1rad);
+        width: 10px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: #F2F0FF.with-alpha(0.9);
+    }
+}
+

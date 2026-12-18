@@ -1,19 +1,25 @@
-import { Palette, Type, Space } from "theme.slint";
-import { StoneButton } from "components/buttons.slint";
+import { Palette, Type, Space, Motion } from "theme.slint";
+import { NeonButton, StoneButton } from "components/buttons.slint";
+import { GlassPanel, SpaceBackdrop, NeonTabBar } from "components/glass.slint";
 import { ModelsPage, ModelRowItem } from "pages/models.slint";
 import { CachePage, CacheEntryItem } from "pages/cache.slint";
+import { HistoryPage, HistoryEntryItem, HistoryDiffToken } from "pages/history.slint";
 import { SettingsPage } from "pages/settings.slint";
+import { SetupWizardPage } from "pages/setup.slint";
 import { ToastMessage, ToastOverlay } from "components/toast.slint";
 export { AppTray } from "tray.slint";
 export { PopupWindow, PopupSuggestion } from "popup.slint";
 export { PillWindow } from "components/pill.slint";
 export { StitchWindow } from "components/stitch.slint";
+export { UnderlineWindow, UnderlineItem } from "underline.slint";
 export { SetupWindow } from "components/setup.slint";
-export { Accent } from "theme.slint";
-export { ModelRowItem, CacheEntryItem }
+export { Accent, SoundFx } from "theme.slint";
+export { ModelRowItem, CacheEntryItem, HistoryEntryItem, HistoryDiffToken }
 
 export component MainWindow inherits Window {
-    in-out property <string> active-tab: "models"; // "models", "cache", "settings"
+    in-out property <string> active-tab: "models"; // "models", "cache", "history", "settings", "setup"
+    in property <bool> acrylic: false;
+    in property <bool> window-active: true;
 
     // Settings properties
     in-out property <bool> run-on-startup: false;
@@ -28,18 +34,44 @@ export component MainWindow inherits Window {
     in property <string> api-recommendation: "";
     in-out property <[ToastMessage]> toasts: [];
     in-out property <bool> auto-enabled: true;
+    in-out property <float> auto-pause-sec: 5.0;
+    in-out property <bool> underline-spelling: true;
+    in-out property <bool> typing-anim-enabled: true;
+    in-out property <int> typing-style: 0;
+    in-out property <float> typing-opacity: 70;
+    in-out property <int> loading-style: 0;
+    in-out property <float> loading-opacity: 100;
+    in-out property <bool> preview-changes: true;
+    in-out property <float> preview-ms: 400;
     in-out property <bool> api-auto-opt-in: false;
     in-out property <bool> api-all-apps: false;
     in-out property <string> api-allowed-apps: "";
     in-out property <string> blocked-apps: "";
     in-out property <bool> pill-hidden: false;
     in-out property <bool> sound-enabled: true;
+    in-out property <bool> ui-sounds: true;
+    in-out property <bool> hover-sounds: false;
     in-out property <float> sound-volume: 50;
     in-out property <int> accent-index: 0;
+    in-out property <bool> storage-auto-clean: true;
+    in-out property <float> storage-limit-mb: 30;
+    in-out property <int> clean-mode-index: 0;
+    in-out property <int> history-max-days-index: 0;
+    in property <string> storage-usage-text: "Cache 0.0 MB · History 0.0 MB · Limit 30 MB";
+    in property <bool> storage-over-limit-warning: false;
+    in-out property <bool> settings-dirty: false;
+    in-out property <bool> show-api-consent: false;
+    in-out property <string> api-consent-provider: "API";
     callback prefs-changed();
+    callback save-prefs();
+    callback discard-prefs();
+    callback clean-storage-now();
+    callback api-consent-accepted();
     callback toggle-run-on-startup(bool);
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
+    callback fetch-models(int, string, string);
+    in-out property <[string]> api-models: [];
     callback disconnect-api();
     callback recommend-local-via-api();
 
@@ -49,11 +81,32 @@ export component MainWindow inherits Window {
     in-out property <int> cache-page: 0;
     in property <bool> cache-has-prev: false;
     in property <bool> cache-has-next: false;
+    in-out property <bool> cache-page-selected: false;
     callback refresh-cache();
     callback prev-cache-page();
     callback next-cache-page();
     callback delete-cache-entry(int);
+    callback set-cache-marked(int, bool);
+    callback select-cache-page-marked(bool);
+    callback delete-marked-cache();
     callback clear-all-cache();
+
+    // History properties
+    in property <string> history-usage-text: "0 entries · 0.0 MB";
+    in property <[HistoryEntryItem]> history-entries: [];
+    in-out property <int> history-page: 0;
+    in property <bool> history-has-prev: false;
+    in property <bool> history-has-next: false;
+    in-out property <bool> history-page-selected: false;
+    callback refresh-history();
+    callback prev-history-page();
+    callback next-history-page();
+    callback delete-history-entry(int);
+    callback set-history-marked(int, bool);
+    callback select-history-page-marked(bool);
+    callback delete-marked-history();
+    callback clear-all-history();
+    callback copy-history-text(string);
 
     // Models properties
     in property <string> models-recommendation-reason: "";
@@ -73,48 +126,64 @@ export component MainWindow inherits Window {
     callback delete-model(string);
     callback import-gguf();
 
+    // Setup wizard properties
+    in-out property <int> setup-step: 1;
+    in-out property <bool> setup-is-update: false;
+    in property <string> setup-whats-new-text: "";
+    in property <string> setup-recommended-id: "";
+    in property <string> setup-recommended-label: "Recommended local model";
+    in property <bool> setup-engine-ready: false;
+    in property <float> setup-download-progress: 0.0;
+    in property <bool> setup-downloading: false;
+    in-out property <string> setup-try-text: "i recieved you mesage yesterdy";
+    in property <string> setup-try-fixed: "";
+    in property <bool> setup-try-busy: false;
+    callback setup-download-recommended();
+    callback setup-try-fix(string);
+    callback setup-finish();
+    callback setup-skip();
+    callback run-setup-again();
+
     title: "Handcraft";
     icon: @image-url("../assets/icon.png");
-    preferred-width: 780px;
-    preferred-height: 580px;
-    min-width: 560px;
-    min-height: 440px;
-    background: Palette.stone-900;
+    preferred-width: 900px;
+    preferred-height: 660px;
+    min-width: 720px;
+    min-height: 520px;
+    background: transparent;
+    default-font-family: Palette.font-ui;
+    default-font-size: Type.body;
+
+    SpaceBackdrop {
+        width: 100%;
+        height: 100%;
+        acrylic: root.acrylic;
+        window-active: root.window-active;
+    }
 
     VerticalLayout {
         width: 100%;
         height: 100%;
 
-        Rectangle {
-            height: 48px;
-            background: Palette.stone-950;
-            HorizontalLayout {
-                padding-left: Space.s16;
-                padding-right: Space.s16;
-                spacing: Space.s8;
-                alignment: start;
+        if root.active-tab != "setup": HorizontalLayout {
+            padding-top: Space.s12;
+            padding-bottom: Space.s4;
+            alignment: center;
 
-                StoneButton {
-                    text: "Models";
-                    kind: root.active-tab == "models" ? "primary" : "quiet";
-                    clicked => {
-                        root.active-tab = "models";
+            NeonTabBar {
+                active-tab: root.active-tab;
+                window-active: root.window-active;
+                select-tab(tab) => {
+                    if (root.active-tab == "settings" && root.settings-dirty) {
+                        root.save-prefs();
+                    }
+                    root.active-tab = tab;
+                    if (tab == "models") {
                         root.refresh-models();
-                    }
-                }
-                StoneButton {
-                    text: "Cache";
-                    kind: root.active-tab == "cache" ? "primary" : "quiet";
-                    clicked => {
-                        root.active-tab = "cache";
+                    } else if (tab == "cache") {
                         root.refresh-cache();
-                    }
-                }
-                StoneButton {
-                    text: "Settings";
-                    kind: root.active-tab == "settings" ? "primary" : "quiet";
-                    clicked => {
-                        root.active-tab = "settings";
+                    } else if (tab == "history") {
+                        root.refresh-history();
                     }
                 }
             }
@@ -147,11 +216,34 @@ export component MainWindow inherits Window {
             current-page: root.cache-page;
             has-prev: root.cache-has-prev;
             has-next: root.cache-has-next;
+            page-selected <=> root.cache-page-selected;
             refresh-cache => { root.refresh-cache(); }
             prev-page => { root.prev-cache-page(); }
             next-page => { root.next-cache-page(); }
             delete-entry(id) => { root.delete-cache-entry(id); }
+            set-marked(id, marked) => { root.set-cache-marked(id, marked); }
+            select-page-marked(marked) => { root.select-cache-page-marked(marked); }
+            delete-marked => { root.delete-marked-cache(); }
             clear-all-cache => { root.clear-all-cache(); }
+        }
+
+        if root.active-tab == "history" : HistoryPage {
+            vertical-stretch: 1;
+            usage-text: root.history-usage-text;
+            entries: root.history-entries;
+            current-page: root.history-page;
+            has-prev: root.history-has-prev;
+            has-next: root.history-has-next;
+            page-selected <=> root.history-page-selected;
+            refresh-history => { root.refresh-history(); }
+            prev-page => { root.prev-history-page(); }
+            next-page => { root.next-history-page(); }
+            delete-entry(id) => { root.delete-history-entry(id); }
+            set-marked(id, marked) => { root.set-history-marked(id, marked); }
+            select-page-marked(marked) => { root.select-history-page-marked(marked); }
+            delete-marked => { root.delete-marked-history(); }
+            clear-all-history => { root.clear-all-history(); }
+            copy-text(text) => { root.copy-history-text(text); }
         }
 
         if root.active-tab == "settings" : SettingsPage {
@@ -163,19 +255,42 @@ export component MainWindow inherits Window {
             api-key <=> root.api-key;
             api-model-index <=> root.api-model-index;
             api-model <=> root.api-model;
+            api-models: root.api-models;
+            fetch-models(p, u, k) => { root.fetch-models(p, u, k); }
             api-connected: root.api-connected;
             api-status-text: root.api-status-text;
             api-recommendation: root.api-recommendation;
             auto-enabled <=> root.auto-enabled;
+            auto-pause-sec <=> root.auto-pause-sec;
+            underline-spelling <=> root.underline-spelling;
+            typing-anim-enabled <=> root.typing-anim-enabled;
+            typing-style <=> root.typing-style;
+            typing-opacity <=> root.typing-opacity;
+            loading-style <=> root.loading-style;
+            loading-opacity <=> root.loading-opacity;
+            preview-changes <=> root.preview-changes;
+            preview-ms <=> root.preview-ms;
             api-auto-opt-in <=> root.api-auto-opt-in;
             api-all-apps <=> root.api-all-apps;
             api-allowed-apps <=> root.api-allowed-apps;
             blocked-apps <=> root.blocked-apps;
             pill-hidden <=> root.pill-hidden;
             sound-enabled <=> root.sound-enabled;
+            ui-sounds <=> root.ui-sounds;
+            hover-sounds <=> root.hover-sounds;
             sound-volume <=> root.sound-volume;
             accent-index <=> root.accent-index;
+            storage-auto-clean <=> root.storage-auto-clean;
+            storage-limit-mb <=> root.storage-limit-mb;
+            clean-mode-index <=> root.clean-mode-index;
+            history-max-days-index <=> root.history-max-days-index;
+            storage-usage-text: root.storage-usage-text;
+            storage-over-limit-warning: root.storage-over-limit-warning;
+            dirty <=> root.settings-dirty;
             prefs-changed() => { root.prefs-changed(); }
+            save-clicked() => { root.save-prefs(); }
+            discard-clicked() => { root.discard-prefs(); }
+            clean-storage-now() => { root.clean-storage-now(); }
             toggle-run-on-startup(enabled) => {
                 root.toggle-run-on-startup(enabled);
             }
@@ -191,6 +306,49 @@ export component MainWindow inherits Window {
             recommend-local-via-api() => {
                 root.recommend-local-via-api();
             }
+            run-setup-again() => {
+                root.run-setup-again();
+            }
+        }
+
+        if root.active-tab == "setup" : SetupWizardPage {
+            vertical-stretch: 1;
+            step <=> root.setup-step;
+            is-update: root.setup-is-update;
+            app-version: root.app-version;
+            whats-new-text: root.setup-whats-new-text;
+            recommended-id: root.setup-recommended-id;
+            recommended-label: root.setup-recommended-label;
+            engine-ready: root.setup-engine-ready;
+            download-progress: root.setup-download-progress;
+            downloading: root.setup-downloading;
+            api-provider-index <=> root.api-provider-index;
+            api-base-url <=> root.api-base-url;
+            api-key <=> root.api-key;
+            api-model-index <=> root.api-model-index;
+            api-model <=> root.api-model;
+            api-models: root.api-models;
+            fetch-models(p, u, k) => { root.fetch-models(p, u, k); }
+            api-connected: root.api-connected;
+            api-status-text: root.api-status-text;
+            auto-enabled <=> root.auto-enabled;
+            api-auto-opt-in <=> root.api-auto-opt-in;
+            api-all-apps <=> root.api-all-apps;
+            api-allowed-apps <=> root.api-allowed-apps;
+            typing-style <=> root.typing-style;
+            loading-style <=> root.loading-style;
+            accent-index <=> root.accent-index;
+            sound-enabled <=> root.sound-enabled;
+            try-text <=> root.setup-try-text;
+            try-fixed: root.setup-try-fixed;
+            try-busy: root.setup-try-busy;
+            run-on-startup <=> root.run-on-startup;
+            download-recommended => { root.setup-download-recommended(); }
+            connect-api(p, u, k, m) => { root.connect-api(p, u, k, m); }
+            test-api(p, u, k, m) => { root.test-api(p, u, k, m); }
+            try-fix(txt) => { root.setup-try-fix(txt); }
+            finish-setup => { root.setup-finish(); }
+            skip-setup => { root.setup-skip(); }
         }
     }
 
@@ -198,5 +356,65 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         toasts: root.toasts;
+    }
+
+    if root.show-api-consent: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.55);
+
+        TouchArea {}
+
+        GlassPanel {
+            width: 420px;
+            height: 170px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            active-glow: true;
+
+            VerticalLayout {
+                padding: Space.s16;
+                spacing: Space.s12;
+                alignment: space-between;
+
+                Text {
+                    text: "Use " + root.api-consent-provider + " for auto mode?";
+                    font-family: Palette.font-ui;
+                    font-size: Type.heading;
+                    font-weight: 600;
+                    color: Palette.ink-1;
+                }
+
+                Text {
+                    text: "Your text in allowed apps is sent to " + root.api-consent-provider + ".";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    alignment: end;
+
+                    StoneButton {
+                        text: "Not now";
+                        kind: "secondary";
+                        clicked => {
+                            root.show-api-consent = false;
+                        }
+                    }
+
+                    StoneButton {
+                        text: "Yes, in all apps";
+                        kind: "primary";
+                        clicked => {
+                            root.show-api-consent = false;
+                            root.api-consent-accepted();
+                        }
+                    }
+                }
+            }
+        }
     }
 }

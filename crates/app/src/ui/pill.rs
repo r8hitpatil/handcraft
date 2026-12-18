@@ -41,6 +41,8 @@ pub struct PillView {
     pub label: String,
     /// Small action chip text (empty = none).
     pub action: &'static str,
+    /// Optional second action chip text (e.g. `Original` next to `Undo`).
+    pub secondary_action: &'static str,
     /// How long it stays before returning to rest (`None` = until replaced).
     pub dwell: Option<Duration>,
 }
@@ -51,6 +53,7 @@ impl PillView {
             mode: "idle",
             label: String::new(),
             action: "",
+            secondary_action: "",
             dwell: None,
         }
     }
@@ -66,48 +69,73 @@ pub fn view_for(status: &AutoStatus) -> PillView {
             mode: "working",
             label,
             action: "",
+            secondary_action: "",
             dwell: Some(WORKING_LIMIT),
         },
         AutoStatus::Fixed { .. } => PillView {
             mode: "done",
             label,
             action: "Undo",
+            secondary_action: "Original",
             dwell: Some(ms(3000)),
+        },
+        AutoStatus::OriginalRestored => PillView {
+            mode: "info",
+            label,
+            action: "Re-apply",
+            secondary_action: "",
+            dwell: Some(ms(6000)),
+        },
+        AutoStatus::OriginalCopied => PillView {
+            mode: "info",
+            label,
+            action: "",
+            secondary_action: "",
+            dwell: Some(ms(4000)),
         },
         AutoStatus::LooksGood => PillView {
             mode: "done",
             label,
             action: "",
+            secondary_action: "",
             dwell: Some(ms(1400)),
         },
-        AutoStatus::Suggestion { .. } => PillView {
+        AutoStatus::Suggestion { words } => PillView {
             mode: "suggest",
-            label,
-            action: "Accept",
-            dwell: Some(ms(6000)),
+            label: match words {
+                1 => "1 fix ready · Tab to apply".to_string(),
+                n => format!("{n} fixes ready · Tab to apply"),
+            },
+            action: "Apply",
+            secondary_action: "",
+            dwell: Some(ms(12_000)),
         },
         AutoStatus::SkippedNotEnglish => PillView {
             mode: "info",
             label,
             action: "",
+            secondary_action: "",
             dwell: Some(ms(2200)),
         },
         AutoStatus::NeedsSetup => PillView {
             mode: "setup",
             label,
             action: "Set up",
+            secondary_action: "",
             dwell: Some(ms(9000)),
         },
         AutoStatus::CantEdit(_) => PillView {
             mode: "info",
             label,
             action: "",
+            secondary_action: "",
             dwell: Some(ms(3000)),
         },
-        AutoStatus::EngineProblem(_) => PillView {
+        AutoStatus::EngineProblem(_) | AutoStatus::ApiProblem { .. } => PillView {
             mode: "error",
             label,
             action: "",
+            secondary_action: "",
             dwell: Some(ms(4000)),
         },
     }
@@ -126,9 +154,25 @@ pub fn size_for(mode: &str, label: &str, action: &str, hover: bool, cloud: bool)
             (36.0, 10.0)
         };
     }
+    if mode == "typing" {
+        return (36.0, 10.0);
+    }
+    if mode == "countdown" {
+        return (22.0, 22.0);
+    }
+    if mode == "autooff" {
+        return (52.0, 18.0);
+    }
+    if mode == "working" {
+        return if hover {
+            (12.0 + 9.0 * CHAR + 22.0 + 16.0, 28.0)
+        } else {
+            (22.0, 22.0)
+        };
+    }
     let mut w = 12.0 + label.chars().count() as f32 * CHAR + 8.0;
-    if mode == "working" || mode == "done" {
-        w += 4.0 * 5.0 + 8.0;
+    if mode == "done" {
+        w += 22.0;
     }
     if cloud {
         w += 14.0;
@@ -136,19 +180,28 @@ pub fn size_for(mode: &str, label: &str, action: &str, hover: bool, cloud: bool)
     if !action.is_empty() {
         w += action.chars().count() as f32 * 7.4 + 14.0 + 8.0;
     }
+    if mode == "done" {
+        // Room for the "Original" chip next to "Undo".
+        w += 8.0 * 7.4 + 14.0 + 6.0;
+    }
     (w.clamp(64.0, 360.0), 28.0)
 }
 
 /// Rest-state hover text.
-fn rest_label(prefs: &Prefs, cloud: bool, needs_setup: bool) -> String {
+fn rest_label(prefs: &Prefs, cloud: bool, needs_setup: bool, provider_name: &str) -> String {
     if needs_setup {
         "Set up".to_string()
     } else if !prefs.auto_enabled {
-        "Auto is off".to_string()
+        "Auto off".to_string()
     } else if cloud {
-        "Cloud".to_string()
+        let name = if provider_name.is_empty() {
+            "API"
+        } else {
+            provider_name
+        };
+        format!("Auto on · {name}")
     } else {
-        "Local".to_string()
+        "Auto on · Local".to_string()
     }
 }
 
@@ -204,6 +257,7 @@ pub struct PillUi {
     setup: SetupWindow,
     prefs: Prefs,
     cloud: bool,
+    provider_name: String,
     needs_setup: bool,
     view: PillView,
     hover: bool,
@@ -213,6 +267,7 @@ pub struct PillUi {
     reduced_motion: bool,
     fullscreen: bool,
     shown_pill: bool,
+    last_countdown: f32,
     working_since: Option<Instant>,
     revert: Timer,
     shrink: Timer,
@@ -270,6 +325,7 @@ pub fn post_info(text: String) {
                 mode: "info",
                 label: text,
                 action: "",
+                secondary_action: "",
                 dwell: Some(Duration::from_millis(2600)),
             },
             None,
@@ -282,9 +338,32 @@ pub fn post_typing(typing: bool) {
     on_ui(move |p| p.set_typing(typing));
 }
 
+/// Updates the countdown ring progress (0.0..=1.0).
+pub fn post_countdown(progress: f32) {
+    on_ui(move |p| p.set_countdown(progress));
+}
+
 /// Sends fresh preferences (and the engine kind) to the pill.
-pub fn post_prefs(prefs: Prefs, cloud: bool, needs_setup: bool) {
-    on_ui(move |p| p.set_prefs(prefs, cloud, needs_setup));
+pub fn post_prefs(prefs: Prefs, cloud: bool, needs_setup: bool, provider_name: String) {
+    on_ui(move |p| p.set_prefs(prefs, cloud, needs_setup, provider_name));
+}
+
+/// Shows the "Auto ○" chip for 4 seconds when auto mode is off and the user types.
+pub fn post_auto_off() {
+    on_ui(move |p| {
+        if p.view.mode == "idle" {
+            p.show_view(
+                PillView {
+                    mode: "autooff",
+                    label: "Auto off".to_string(),
+                    action: "",
+                    secondary_action: "",
+                    dwell: Some(Duration::from_secs(4)),
+                },
+                None,
+            );
+        }
+    });
 }
 
 /// Plays a sound cue (respecting the sound setting and rate limit).
@@ -331,6 +410,7 @@ pub fn install(
         setup,
         prefs,
         cloud: false,
+        provider_name: String::new(),
         needs_setup: false,
         view: PillView::idle(),
         hover: false,
@@ -340,6 +420,7 @@ pub fn install(
         reduced_motion: shell::prefers_reduced_motion(),
         fullscreen: false,
         shown_pill: false,
+        last_countdown: -1.0,
         working_since: None,
         revert: Timer::default(),
         shrink: Timer::default(),
@@ -374,6 +455,9 @@ fn wire(ui: &PillUi, open_main: impl Fn() + 'static, open_api_settings: impl Fn(
     ui.pill.on_action_clicked(|| {
         with_pill(|p| p.action_clicked());
     });
+    ui.pill.on_secondary_action_clicked(|| {
+        with_pill(|p| p.secondary_action_clicked());
+    });
     ui.pill.on_body_clicked(move || {
         let setup = with_pill(|p| p.body_clicked()).unwrap_or(false);
         if !setup {
@@ -404,10 +488,11 @@ impl PillUi {
         self.pill.window().scale_factor()
     }
 
-    fn set_prefs(&mut self, prefs: Prefs, cloud: bool, needs_setup: bool) {
+    fn set_prefs(&mut self, prefs: Prefs, cloud: bool, needs_setup: bool, provider_name: String) {
         let accent_changed = prefs.accent != self.prefs.accent;
         self.prefs = prefs;
         self.cloud = cloud;
+        self.provider_name = provider_name;
         self.needs_setup = needs_setup;
         if accent_changed {
             self.apply_accent();
@@ -434,15 +519,64 @@ impl PillUi {
     }
 
     fn set_typing(&mut self, typing: bool) {
-        if typing && self.view.mode == "suggest" {
-            // Typing again drops the waiting suggestion.
+        if typing {
+            if self.view.mode == "suggest" {
+                self.rt.send(AppCommand::SuggestionVisible(false));
+            }
+            if matches!(self.view.mode, "idle" | "countdown" | "suggest") {
+                self.last_countdown = -1.0;
+                self.revert.stop();
+                self.view = PillView {
+                    mode: "typing",
+                    label: String::new(),
+                    action: "",
+                    secondary_action: "",
+                    dwell: None,
+                };
+                self.pill.set_mode("typing".into());
+                self.pill.set_label("".into());
+                self.pill.set_action_label("".into());
+                self.pill.set_dimmed(false);
+                self.refresh_visibility();
+                let size = size_for("typing", "", "", false, self.cloud);
+                self.resize_to(size, false);
+            }
+        } else if self.view.mode == "typing" {
             self.show_rest();
         }
-        self.pill.set_dimmed(typing && self.view.mode == "idle");
+    }
+
+    fn set_countdown(&mut self, progress: f32) {
+        if !matches!(self.view.mode, "idle" | "typing" | "countdown") {
+            return;
+        }
+        let progress = progress.clamp(0.0, 1.0);
+        if self.view.mode == "countdown" && (progress - self.last_countdown).abs() < 0.04 {
+            return;
+        }
+        self.last_countdown = progress;
+        self.pill.set_progress(progress);
+        if self.view.mode != "countdown" {
+            self.revert.stop();
+            self.view = PillView {
+                mode: "countdown",
+                label: String::new(),
+                action: "",
+                secondary_action: "",
+                dwell: None,
+            };
+            self.pill.set_mode("countdown".into());
+            self.pill.set_label("".into());
+            self.pill.set_action_label("".into());
+            self.pill.set_dimmed(false);
+            self.refresh_visibility();
+            let size = size_for("countdown", "", "", false, self.cloud);
+            self.resize_to(size, false);
+        }
     }
 
     fn visible_allowed(&self) -> bool {
-        !self.prefs.pill_hidden && !self.fullscreen
+        (!self.prefs.pill_hidden || self.view.mode != "idle") && !self.fullscreen
     }
 
     fn refresh_visibility(&mut self) {
@@ -602,22 +736,30 @@ impl PillUi {
         self.revert.stop();
         self.working_since = None;
         self.view = PillView::idle();
-        let label = rest_label(&self.prefs, self.cloud, self.needs_setup);
+        self.refresh_visibility();
+        let label = rest_label(
+            &self.prefs,
+            self.cloud,
+            self.needs_setup,
+            &self.provider_name,
+        );
         self.pill.set_mode("idle".into());
         self.pill.set_label("".into());
         self.pill.set_action_label("".into());
+        self.pill.set_secondary_action_label("".into());
         self.pill.set_hover_label(label.clone().into());
         let size = size_for("idle", &label, "", self.hover, self.cloud);
         self.resize_to(size, false);
     }
 
     fn show_view(&mut self, view: PillView, anchor: Option<ScreenRect>) {
-        if !self.visible_allowed() {
-            self.view = view;
-            return;
-        }
         if view.mode == "idle" {
             self.show_rest();
+            return;
+        }
+        self.view = view.clone();
+        self.refresh_visibility();
+        if !self.visible_allowed() {
             return;
         }
         self.revert.stop();
@@ -625,6 +767,8 @@ impl PillUi {
         self.pill.set_mode(view.mode.into());
         self.pill.set_label(view.label.clone().into());
         self.pill.set_action_label(view.action.into());
+        self.pill
+            .set_secondary_action_label(view.secondary_action.into());
         self.pill.set_dimmed(false);
         let size = size_for(view.mode, &view.label, view.action, false, self.cloud);
         self.step_away_from(anchor, size);
@@ -634,7 +778,6 @@ impl PillUi {
                 with_pill(|p| p.show_rest());
             });
         }
-        self.view = view;
     }
 
     /// Moves the pill out of the way when the text caret is under it.
@@ -681,17 +824,20 @@ impl PillUi {
                 self.play_fix(*words);
             }
             AutoStatus::Suggestion { .. } => {
-                self.play(Cue::Soft, true);
                 self.rt.send(AppCommand::SuggestionVisible(true));
+            }
+            AutoStatus::EngineProblem(_) | AutoStatus::ApiProblem { .. } => {
+                self.play(Cue::Error, true);
             }
             AutoStatus::Idle
             | AutoStatus::LooksGood
+            | AutoStatus::OriginalRestored
+            | AutoStatus::OriginalCopied
             | AutoStatus::SkippedNotEnglish
             | AutoStatus::Checking
             | AutoStatus::WakingUp
             | AutoStatus::NeedsSetup
-            | AutoStatus::CantEdit(_)
-            | AutoStatus::EngineProblem(_) => {}
+            | AutoStatus::CantEdit(_) => {}
         }
         if !matches!(status, AutoStatus::Suggestion { .. }) {
             self.rt.send(AppCommand::SuggestionVisible(false));
@@ -701,7 +847,8 @@ impl PillUi {
     fn action_clicked(&mut self) {
         match self.view.action {
             "Undo" => self.rt.send(AppCommand::UndoAuto),
-            "Accept" => self.rt.send(AppCommand::AcceptSuggestion),
+            "Re-apply" => self.rt.send(AppCommand::ReapplyLast),
+            "Accept" | "Apply" => self.rt.send(AppCommand::AcceptSuggestion),
             "Set up" => {
                 self.open_setup();
             }
@@ -709,8 +856,18 @@ impl PillUi {
         }
     }
 
+    fn secondary_action_clicked(&mut self) {
+        if self.view.secondary_action == "Original" {
+            self.rt.send(AppCommand::RestoreOriginal);
+        }
+    }
+
     /// Returns `true` when the click was handled by opening the setup card.
     fn body_clicked(&mut self) -> bool {
+        if self.view.mode == "autooff" {
+            self.rt.send(AppCommand::EnableAutoMode);
+            return true;
+        }
         if self.needs_setup || self.view.mode == "setup" {
             self.open_setup();
             return true;
@@ -719,27 +876,7 @@ impl PillUi {
     }
 
     fn open_setup(&mut self) {
-        self.rt.send(AppCommand::PrepareSetupCard);
-        let pos = self.pill.window().position();
-        let size = self.setup.window().size();
-        let work = self.current_work_area();
-        let x = pos
-            .x
-            .clamp(work.0, (work.0 + work.2 - size.width as i32).max(work.0));
-        let above = pos.y - size.height as i32 - EDGE_MARGIN;
-        let y = if above > work.1 {
-            above
-        } else {
-            pos.y + EDGE_MARGIN * 3
-        };
-        self.setup
-            .window()
-            .set_position(PhysicalPosition::new(x, y));
-        // Intentionally ignore: showing is best-effort.
-        let _ = self.setup.show();
-        if let Some(h) = hwnd_of(self.setup.window()) {
-            shell::configure_overlay(h, OverlayKind::Pill);
-        }
+        self.rt.send(AppCommand::OpenMainSetup);
     }
 
     /// Fills in the recommendation text on the setup card.
@@ -817,18 +954,27 @@ pub fn post_recommendation(label: String) {
 /// Accent label used in the settings drop-down order.
 pub fn accent_from_index(index: i32) -> Accent {
     match index {
-        1 => Accent::Dusk,
-        2 => Accent::Sage,
-        _ => Accent::LavenderMint,
+        0 => Accent::Cyber,
+        1 => Accent::Synthwave,
+        2 => Accent::Matrix,
+        3 => Accent::Solar,
+        4 => Accent::LavenderMint,
+        5 => Accent::Dusk,
+        6 => Accent::Sage,
+        _ => Accent::Cyber,
     }
 }
 
 /// Settings drop-down index of an accent.
 pub fn index_of_accent(accent: Accent) -> i32 {
     match accent {
-        Accent::LavenderMint => 0,
-        Accent::Dusk => 1,
-        Accent::Sage => 2,
+        Accent::Cyber => 0,
+        Accent::Synthwave => 1,
+        Accent::Matrix => 2,
+        Accent::Solar => 3,
+        Accent::LavenderMint => 4,
+        Accent::Dusk => 5,
+        Accent::Sage => 6,
     }
 }
 
@@ -891,7 +1037,7 @@ mod tests {
 
     #[test]
     fn accent_index_round_trips() {
-        for i in 0..3 {
+        for i in 0..7 {
             assert_eq!(index_of_accent(accent_from_index(i)), i);
         }
     }

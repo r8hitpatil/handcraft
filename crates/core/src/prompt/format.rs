@@ -69,11 +69,11 @@ pub fn max_tokens(action: PromptAction, input_chars: usize) -> u32 {
             .saturating_mul(3)
             .div_ceil(2)
             .saturating_add(16)
-            .clamp(32, 256),
+            .clamp(32, 2048),
         PromptAction::ImprovePrompt => input_tokens
             .saturating_mul(3)
             .saturating_add(48)
-            .clamp(64, 256),
+            .clamp(64, 2048),
     };
     limit as u32
 }
@@ -192,13 +192,14 @@ mod tests {
             (PromptAction::Fix, 3, 32),
             (PromptAction::Fix, 60, 46),
             (PromptAction::Fix, 61, 48),
-            (PromptAction::Fix, 600, 256),
+            (PromptAction::Fix, 600, 316),
+            (PromptAction::Fix, 4000, 2017),
             (PromptAction::Rewrite, 60, 46),
-            (PromptAction::Rewrite, 600, 256),
+            (PromptAction::Rewrite, 600, 316),
             (PromptAction::ImprovePrompt, 0, 64),
             (PromptAction::ImprovePrompt, 12, 64),
             (PromptAction::ImprovePrompt, 30, 78),
-            (PromptAction::ImprovePrompt, 600, 256),
+            (PromptAction::ImprovePrompt, 600, 648),
         ];
         for (action, chars, expected) in cases {
             assert_eq!(

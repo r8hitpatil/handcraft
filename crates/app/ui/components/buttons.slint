@@ -1,41 +1,20 @@
-import { Palette, Type, Space, Motion } from "../theme.slint";
+import { Palette, Accent, SoundFx, Type, Space, Motion } from "../theme.slint";
 
-export component StoneButton inherits Rectangle {
+export component NeonButton inherits Rectangle {
     in property <string> text: "";
     in property <string> kind: "secondary"; // "primary", "secondary", "quiet", "danger"
     in property <bool> enabled: true;
+    in property <bool> compact: false;
     callback clicked();
 
-    min-height: 32px;
-    min-width: 72px;
-    border-radius: Palette.r-sm;
-    border-width: scope.has-focus ? 2px : 1px;
-    border-color: scope.has-focus ? Palette.signal
-        : kind == "primary" ? Palette.signal
-        : kind == "danger" ? Palette.danger
-        : kind == "quiet" ? transparent
-        : Palette.stone-700;
+    private property <color> glow-color: root.kind == "danger" ? Palette.neon-red : Accent.a;
+    private property <bool> hovered: touch.has-hover && root.enabled;
+    private property <bool> is-pressed: touch.pressed && root.enabled;
 
-    background: !enabled ? Palette.stone-900
-        : touch.pressed ? (
-            kind == "primary" ? Palette.signal-dark
-            : kind == "danger" ? Palette.danger-bg
-            : Palette.stone-700
-        )
-        : touch.has-hover ? (
-            kind == "primary" ? Palette.signal-dark
-            : kind == "danger" ? Palette.danger-bg
-            : Palette.stone-800
-        )
-        : (
-            kind == "primary" ? Palette.signal
-            : kind == "danger" ? Palette.danger-bg
-            : kind == "quiet" ? transparent
-            : Palette.stone-800
-        );
-
-    animate background { duration: Motion.micro; }
-    animate border-color { duration: Motion.micro; }
+    height: root.compact ? 30px : 36px;
+    min-width: Math.max(root.compact ? 56px : 76px, lbl.preferred-width + 2 * (root.compact ? Space.s12 : Space.s16));
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.40;
 
     accessible-role: AccessibleRole.button;
     accessible-label: text;
@@ -45,6 +24,7 @@ export component StoneButton inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
+                SoundFx.play("click");
                 root.clicked();
                 return accept;
             }
@@ -52,33 +32,76 @@ export component StoneButton inherits Rectangle {
         }
     }
 
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => {
-            scope.focus();
-            root.clicked();
+    body := Rectangle {
+        x: 0;
+        y: root.hovered && !root.is-pressed && !SoundFx.reduced-motion ? -1px : 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Palette.r-sm;
+
+        transform-scale-x: SoundFx.reduced-motion ? 1.0 : root.is-pressed ? 1.05 : 1.0;
+        transform-scale-y: SoundFx.reduced-motion ? 1.0 : root.is-pressed ? 0.92 : 1.0;
+
+        animate y { duration: SoundFx.reduced-motion ? 0ms : Motion.micro; easing: ease-out; }
+        animate transform-scale-x, transform-scale-y {
+            duration: SoundFx.reduced-motion ? 0ms : (root.is-pressed ? 80ms : Motion.jelly);
+            easing: root.is-pressed ? ease-out : ease-out-elastic;
         }
-    }
+        animate background, border-color { duration: Motion.micro; }
 
-    HorizontalLayout {
-        padding-left: Space.s12;
-        padding-right: Space.s12;
-        padding-top: Space.s8;
-        padding-bottom: Space.s8;
-        alignment: center;
+        // Calm at rest. A soft glow appears only on hover or keyboard focus.
+        drop-shadow-blur: root.enabled && (root.hovered || scope.has-focus) ? 14px : 0px;
+        drop-shadow-color: root.glow-color.with-alpha(0.35);
+        drop-shadow-offset-y: 2px;
 
-        Text {
+        border-width: root.kind == "quiet" && !root.hovered && !scope.has-focus ? 0px : 1px;
+        border-color: scope.has-focus ? root.glow-color
+            : root.kind == "danger" ? Palette.neon-red.with-alpha(root.hovered ? 0.80 : 0.40)
+            : root.kind == "primary" ? Accent.a.with-alpha(root.hovered ? 0.90 : 0.45)
+            : root.hovered ? Palette.ink-3
+            : Palette.glass-edge;
+
+        background: root.kind == "primary"
+            ? Accent.a.with-alpha(root.is-pressed ? 0.14 : root.hovered ? 0.30 : 0.18)
+            : root.kind == "danger"
+            ? Palette.neon-red.with-alpha(root.is-pressed ? 0.10 : root.hovered ? 0.22 : 0.12)
+            : root.kind == "quiet"
+            ? (root.hovered ? Palette.glass-hover : transparent)
+            : (root.is-pressed ? Palette.glass-pressed : root.hovered ? Palette.glass-hover : Palette.glass-fill);
+
+        lbl := Text {
+            width: parent.width;
+            height: parent.height;
             text: root.text;
             font-family: Palette.font-ui;
-            font-size: Type.body;
+            font-size: root.compact ? Type.caption : Type.body;
             font-weight: 600;
             vertical-alignment: center;
             horizontal-alignment: center;
-            color: !root.enabled ? Palette.stone-500
-                : root.kind == "primary" && !touch.has-hover && !touch.pressed ? Palette.stone-950
-                : root.kind == "danger" ? Palette.danger
+            overflow: elide;
+            color: !root.enabled ? Palette.ink-3
+                : root.kind == "danger" ? Palette.neon-red
+                : root.kind == "primary" ? Palette.ink-1
                 : Palette.ink-1;
         }
     }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        changed has-hover => {
+            if self.has-hover && root.enabled {
+                SoundFx.play("hover");
+            }
+        }
+        clicked => {
+            scope.focus();
+            SoundFx.play("click");
+            root.clicked();
+        }
+    }
+}
+
+// Backwards-compatible alias so existing imports keep working seamlessly.
+export component StoneButton inherits NeonButton {
 }

@@ -25,6 +25,8 @@ pub struct CacheEntryRow {
     pub created_at: i64,
     /// Unix timestamp (seconds) when the entry was last accessed.
     pub last_used_at: i64,
+    /// Whether the user marked this entry for deletion.
+    pub marked: bool,
 }
 
 /// Input parameters for inserting or updating a [`CacheEntryRow`].
@@ -72,6 +74,12 @@ pub trait CacheStore: Send + Sync {
 
     /// Deletes a cached entry by row `id`, returning `true` if it existed.
     fn delete(&self, id: i64) -> Result<bool, CacheError>;
+
+    /// Sets or clears the `marked` flag for row `id`.
+    fn set_marked(&self, id: i64, marked: bool) -> Result<(), CacheError>;
+
+    /// Deletes all marked cache entries and returns the number deleted.
+    fn delete_marked(&self) -> Result<u64, CacheError>;
 
     /// Removes all cached entries and shrinks the database file on disk.
     fn clear(&self) -> Result<(), CacheError>;

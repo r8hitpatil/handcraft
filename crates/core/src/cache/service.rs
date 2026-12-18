@@ -35,6 +35,8 @@ pub struct CacheRow {
     pub model_id: String,
     /// First 60 characters of the primary cached suggestion.
     pub preview_60: String,
+    /// Whether this entry is marked for deletion.
+    pub marked: bool,
 }
 
 /// Service interface for the encrypted local suggestion cache.
@@ -68,6 +70,12 @@ pub trait CacheService: Send + Sync {
 
     /// Deletes a cached entry by row `id`, returning `true` if it existed.
     fn delete(&self, id: i64) -> Result<bool, CacheError>;
+
+    /// Sets or clears the `marked` flag for row `id`.
+    fn set_marked(&self, id: i64, marked: bool) -> Result<(), CacheError>;
+
+    /// Deletes all marked cache entries and returns the number deleted.
+    fn delete_marked(&self) -> Result<u64, CacheError>;
 
     /// Removes all cached entries and shrinks the database file on disk.
     fn clear(&self) -> Result<(), CacheError>;
@@ -233,6 +241,7 @@ impl CacheService for DefaultCacheService {
                 action: row.action,
                 model_id: row.model_id,
                 preview_60: preview,
+                marked: row.marked,
             });
         }
         Ok(out)
@@ -240,6 +249,14 @@ impl CacheService for DefaultCacheService {
 
     fn delete(&self, id: i64) -> Result<bool, CacheError> {
         self.store.delete(id)
+    }
+
+    fn set_marked(&self, id: i64, marked: bool) -> Result<(), CacheError> {
+        self.store.set_marked(id, marked)
+    }
+
+    fn delete_marked(&self) -> Result<u64, CacheError> {
+        self.store.delete_marked()
     }
 
     fn clear(&self) -> Result<(), CacheError> {

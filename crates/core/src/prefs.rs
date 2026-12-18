@@ -6,25 +6,52 @@ use crate::autofix::AppRules;
 use crate::settings::{SettingsError, SettingsStore};
 
 const K_AUTO: &str = "auto.enabled";
+const K_AUTO_PAUSE_MS: &str = "auto.pause_ms";
+const K_UNDERLINE_SPELLING: &str = "auto.underline_spelling";
+const K_TYPING_ANIM_ENABLED: &str = "feedback.typing_anim_enabled";
+const K_TYPING_STYLE: &str = "feedback.typing_style";
+const K_TYPING_OPACITY: &str = "feedback.typing_opacity";
+const K_LOADING_STYLE: &str = "feedback.loading_style";
+const K_LOADING_OPACITY: &str = "feedback.loading_opacity";
+const K_PREVIEW_CHANGES: &str = "feedback.preview_changes";
+const K_PREVIEW_MS: &str = "feedback.preview_ms";
 const K_API_OPT_IN: &str = "auto.api_opt_in";
 const K_API_ALL: &str = "auto.api_all_apps";
 const K_API_ALLOWED: &str = "auto.api_allowed";
 const K_BLOCKED: &str = "auto.blocked";
 const K_SOUND: &str = "sound.enabled";
 const K_VOLUME: &str = "sound.volume";
+const K_UI_SOUNDS: &str = "sound.ui_clicks";
+const K_HOVER_SOUNDS: &str = "sound.ui_hover";
+const K_SETUP_DONE_VERSION: &str = "setup.done_version";
 const K_PILL_HIDDEN: &str = "pill.hidden";
 const K_ACCENT: &str = "pill.accent";
 const K_GLASS: &str = "pill.glass";
+const K_STORAGE_AUTO_CLEAN: &str = "storage.auto_clean";
+const K_STORAGE_LIMIT_MB: &str = "storage.limit_mb";
+const K_CLEAN_ONLY_MARKED: &str = "storage.clean_only_marked";
+const K_HISTORY_MAX_DAYS: &str = "storage.history_max_days";
 const K_POS_PREFIX: &str = "pill.pos.";
 
 /// Default sound volume on a 0-100 scale.
 pub const DEFAULT_VOLUME: u8 = 50;
 
+/// Default auto-fix pause duration in milliseconds.
+pub const DEFAULT_AUTO_PAUSE_MS: u32 = 5_000;
+
 /// Accent colour preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Accent {
-    /// Lavender to mint (default).
+    /// Cyber cyan to neon magenta (default).
     #[default]
+    Cyber,
+    /// Synthwave violet to pink.
+    Synthwave,
+    /// Matrix lime to cyan.
+    Matrix,
+    /// Solar amber to neon red.
+    Solar,
+    /// Lavender to mint.
     LavenderMint,
     /// Peach to lavender.
     Dusk,
@@ -34,11 +61,23 @@ pub enum Accent {
 
 impl Accent {
     /// Every preset in the order shown in settings.
-    pub const ALL: [Accent; 3] = [Self::LavenderMint, Self::Dusk, Self::Sage];
+    pub const ALL: [Accent; 7] = [
+        Self::Cyber,
+        Self::Synthwave,
+        Self::Matrix,
+        Self::Solar,
+        Self::LavenderMint,
+        Self::Dusk,
+        Self::Sage,
+    ];
 
     /// Stable id.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Cyber => "cyber",
+            Self::Synthwave => "synthwave",
+            Self::Matrix => "matrix",
+            Self::Solar => "solar",
             Self::LavenderMint => "lavender-mint",
             Self::Dusk => "dusk",
             Self::Sage => "sage",
@@ -56,6 +95,10 @@ impl Accent {
     /// Display name.
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Cyber => "Cyber",
+            Self::Synthwave => "Synthwave",
+            Self::Matrix => "Matrix",
+            Self::Solar => "Solar",
             Self::LavenderMint => "Lavender mint",
             Self::Dusk => "Dusk",
             Self::Sage => "Sage",
@@ -65,6 +108,10 @@ impl Accent {
     /// Gradient start and end as `0xRRGGBB`.
     pub fn stops(self) -> (u32, u32) {
         match self {
+            Self::Cyber => (0x22D3EE, 0xF472B6),
+            Self::Synthwave => (0xA78BFA, 0xF472B6),
+            Self::Matrix => (0xA3E635, 0x22D3EE),
+            Self::Solar => (0xFBBF24, 0xFB7185),
             Self::LavenderMint => (0xB9A7FF, 0x8FF0D0),
             Self::Dusk => (0xFFC7A8, 0xB9A7FF),
             Self::Sage => (0x8FF0D0, 0x8CC8FF),
@@ -77,12 +124,34 @@ impl Accent {
 pub struct Prefs {
     /// Auto mode on or off.
     pub auto_enabled: bool,
+    /// Quiet time (ms) before auto mode checks the text box (1500-10000).
+    pub auto_pause_ms: u32,
+    /// Show local red underlines for misspelled words.
+    pub underline_spelling: bool,
+    /// Show animated indicator while typing.
+    pub typing_anim_enabled: bool,
+    /// Selected typing animation style index (0..=11).
+    pub typing_style: u8,
+    /// Typing animation opacity percent (10..=100).
+    pub typing_opacity: u8,
+    /// Selected loading animation style index (0..=11).
+    pub loading_style: u8,
+    /// Loading animation opacity percent (30..=100).
+    pub loading_opacity: u8,
+    /// Preview changed words before applying an auto-fix.
+    pub preview_changes: bool,
+    /// Preview duration in milliseconds (0..=1500).
+    pub preview_ms: u16,
     /// The person agreed that auto mode may send sentences to their API provider.
     pub api_auto_opt_in: bool,
     /// Per-app rules.
     pub rules: AppRules,
     /// Play sounds.
     pub sound_enabled: bool,
+    /// Play soft UI click/tab/toggle sounds.
+    pub ui_sounds: bool,
+    /// Play ultra-quiet hover ticks.
+    pub hover_sounds: bool,
     /// Volume 0-100.
     pub sound_volume: u8,
     /// Hide the pill completely.
@@ -91,19 +160,42 @@ pub struct Prefs {
     pub accent: Accent,
     /// Use the glass material when the OS supports it.
     pub glass: bool,
+    /// Automatically delete cache/history when over the combined limit.
+    pub storage_auto_clean: bool,
+    /// Combined cache + history limit in megabytes (20..=50).
+    pub storage_limit_mb: u8,
+    /// When over limit, delete only marked items.
+    pub clean_only_marked: bool,
+    /// Delete history older than this many days (`0` = never).
+    pub history_max_days: u16,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             auto_enabled: true,
+            auto_pause_ms: DEFAULT_AUTO_PAUSE_MS,
+            underline_spelling: true,
+            typing_anim_enabled: true,
+            typing_style: 0,
+            typing_opacity: 70,
+            loading_style: 0,
+            loading_opacity: 100,
+            preview_changes: true,
+            preview_ms: 400,
             api_auto_opt_in: false,
             rules: AppRules::default(),
             sound_enabled: true,
+            ui_sounds: true,
+            hover_sounds: false,
             sound_volume: DEFAULT_VOLUME,
             pill_hidden: false,
             accent: Accent::default(),
             glass: true,
+            storage_auto_clean: true,
+            storage_limit_mb: 30,
+            clean_only_marked: false,
+            history_max_days: 0,
         }
     }
 }
@@ -136,6 +228,45 @@ impl PrefsStore {
         let d = Prefs::default();
         Ok(Prefs {
             auto_enabled: parse_bool(self.settings.get(K_AUTO)?, d.auto_enabled),
+            auto_pause_ms: self
+                .settings
+                .get(K_AUTO_PAUSE_MS)?
+                .and_then(|v| v.parse::<u32>().ok())
+                .map_or(d.auto_pause_ms, |v| v.clamp(1_500, 10_000)),
+            underline_spelling: parse_bool(
+                self.settings.get(K_UNDERLINE_SPELLING)?,
+                d.underline_spelling,
+            ),
+            typing_anim_enabled: parse_bool(
+                self.settings.get(K_TYPING_ANIM_ENABLED)?,
+                d.typing_anim_enabled,
+            ),
+            typing_style: self
+                .settings
+                .get(K_TYPING_STYLE)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.typing_style, |v| if v <= 11 { v } else { 0 }),
+            typing_opacity: self
+                .settings
+                .get(K_TYPING_OPACITY)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.typing_opacity, |v| v.clamp(10, 100)),
+            loading_style: self
+                .settings
+                .get(K_LOADING_STYLE)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.loading_style, |v| if v <= 11 { v } else { 0 }),
+            loading_opacity: self
+                .settings
+                .get(K_LOADING_OPACITY)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.loading_opacity, |v| v.clamp(30, 100)),
+            preview_changes: parse_bool(self.settings.get(K_PREVIEW_CHANGES)?, d.preview_changes),
+            preview_ms: self
+                .settings
+                .get(K_PREVIEW_MS)?
+                .and_then(|v| v.parse::<u16>().ok())
+                .map_or(d.preview_ms, |v| v.min(1_500)),
             api_auto_opt_in: parse_bool(self.settings.get(K_API_OPT_IN)?, d.api_auto_opt_in),
             rules: AppRules {
                 blocked: AppRules::parse_list(&self.settings.get(K_BLOCKED)?.unwrap_or_default()),
@@ -145,6 +276,8 @@ impl PrefsStore {
                 api_all_apps: parse_bool(self.settings.get(K_API_ALL)?, false),
             },
             sound_enabled: parse_bool(self.settings.get(K_SOUND)?, d.sound_enabled),
+            ui_sounds: parse_bool(self.settings.get(K_UI_SOUNDS)?, d.ui_sounds),
+            hover_sounds: parse_bool(self.settings.get(K_HOVER_SOUNDS)?, d.hover_sounds),
             sound_volume: self
                 .settings
                 .get(K_VOLUME)?
@@ -153,12 +286,68 @@ impl PrefsStore {
             pill_hidden: parse_bool(self.settings.get(K_PILL_HIDDEN)?, d.pill_hidden),
             accent: Accent::parse(self.settings.get(K_ACCENT)?.as_deref()),
             glass: parse_bool(self.settings.get(K_GLASS)?, d.glass),
+            storage_auto_clean: parse_bool(
+                self.settings.get(K_STORAGE_AUTO_CLEAN)?,
+                d.storage_auto_clean,
+            ),
+            storage_limit_mb: self
+                .settings
+                .get(K_STORAGE_LIMIT_MB)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.storage_limit_mb, |v| v.clamp(20, 50)),
+            clean_only_marked: parse_bool(
+                self.settings.get(K_CLEAN_ONLY_MARKED)?,
+                d.clean_only_marked,
+            ),
+            history_max_days: self
+                .settings
+                .get(K_HISTORY_MAX_DAYS)?
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(d.history_max_days),
         })
     }
 
     /// Writes every preference.
     pub fn save(&self, p: &Prefs) -> Result<(), SettingsError> {
         self.settings.set(K_AUTO, bool_str(p.auto_enabled))?;
+        self.settings.set(
+            K_AUTO_PAUSE_MS,
+            &p.auto_pause_ms.clamp(1_500, 10_000).to_string(),
+        )?;
+        self.settings
+            .set(K_UNDERLINE_SPELLING, bool_str(p.underline_spelling))?;
+        self.settings
+            .set(K_TYPING_ANIM_ENABLED, bool_str(p.typing_anim_enabled))?;
+        self.settings.set(
+            K_TYPING_STYLE,
+            &(if p.typing_style <= 11 {
+                p.typing_style
+            } else {
+                0
+            })
+            .to_string(),
+        )?;
+        self.settings.set(
+            K_TYPING_OPACITY,
+            &p.typing_opacity.clamp(10, 100).to_string(),
+        )?;
+        self.settings.set(
+            K_LOADING_STYLE,
+            &(if p.loading_style <= 11 {
+                p.loading_style
+            } else {
+                0
+            })
+            .to_string(),
+        )?;
+        self.settings.set(
+            K_LOADING_OPACITY,
+            &p.loading_opacity.clamp(30, 100).to_string(),
+        )?;
+        self.settings
+            .set(K_PREVIEW_CHANGES, bool_str(p.preview_changes))?;
+        self.settings
+            .set(K_PREVIEW_MS, &p.preview_ms.min(1_500).to_string())?;
         self.settings
             .set(K_API_OPT_IN, bool_str(p.api_auto_opt_in))?;
         self.settings
@@ -168,12 +357,35 @@ impl PrefsStore {
         self.settings
             .set(K_BLOCKED, &AppRules::join_list(&p.rules.blocked))?;
         self.settings.set(K_SOUND, bool_str(p.sound_enabled))?;
+        self.settings.set(K_UI_SOUNDS, bool_str(p.ui_sounds))?;
+        self.settings
+            .set(K_HOVER_SOUNDS, bool_str(p.hover_sounds))?;
         self.settings
             .set(K_VOLUME, &p.sound_volume.min(100).to_string())?;
         self.settings.set(K_PILL_HIDDEN, bool_str(p.pill_hidden))?;
         self.settings.set(K_ACCENT, p.accent.id())?;
         self.settings.set(K_GLASS, bool_str(p.glass))?;
+        self.settings
+            .set(K_STORAGE_AUTO_CLEAN, bool_str(p.storage_auto_clean))?;
+        self.settings.set(
+            K_STORAGE_LIMIT_MB,
+            &p.storage_limit_mb.clamp(20, 50).to_string(),
+        )?;
+        self.settings
+            .set(K_CLEAN_ONLY_MARKED, bool_str(p.clean_only_marked))?;
+        self.settings
+            .set(K_HISTORY_MAX_DAYS, &p.history_max_days.to_string())?;
         Ok(())
+    }
+
+    /// Reads the version string recorded when the setup wizard was last finished.
+    pub fn setup_done_version(&self) -> Result<Option<String>, SettingsError> {
+        self.settings.get(K_SETUP_DONE_VERSION)
+    }
+
+    /// Records that the setup wizard was finished for `version`.
+    pub fn set_setup_done_version(&self, version: &str) -> Result<(), SettingsError> {
+        self.settings.set(K_SETUP_DONE_VERSION, version)
     }
 
     /// Reads the saved pill position for a monitor as fractions of its work area.
@@ -221,7 +433,7 @@ mod tests {
         assert!(!p.rules.api_all_apps);
         assert!(p.sound_enabled);
         assert!(!p.pill_hidden);
-        assert_eq!(p.accent, Accent::LavenderMint);
+        assert_eq!(p.accent, Accent::Cyber);
     }
 
     #[test]

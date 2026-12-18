@@ -1,0 +1,55 @@
+// Loading Style 1: Quantum orbit — 3 electrons on tilted elliptical orbits with comet trails.
+export component QuantumOrbit inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 60px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <float> speed: 2.8 + root.progress * 3.0;
+
+    // Layer 1: Faint neon orbit rings
+    for o in [0, 1, 2]: Rectangle {
+        x: (parent.width - 44px) / 2;
+        y: 4px;
+        width: 44px;
+        height: 14px;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: (o == 0 ? root.accent : o == 1 ? #F472B6 : #A78BFA).with-alpha(0.22);
+        background: transparent;
+        transform-rotation: o == 0 ? 0deg : o == 1 ? 18deg : -18deg;
+    }
+
+    // Layer 2 & 3: Electrons + glow trails
+    for o in [0, 1, 2]: Rectangle {
+        property <float> a: root.t * speed + o * 2.09;
+        property <length> ex: 30px + 19px * cos(a * 1rad);
+        property <length> ey: 11px + 6px * sin((a + o * 0.7) * 1rad);
+        x: ex - 3px;
+        y: ey - 3px;
+        width: 6px;
+        height: 6px;
+        background: transparent;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: (o == 0 ? root.accent : o == 1 ? #F472B6 : #A78BFA).with-alpha(0.35);
+        }
+        Rectangle {
+            x: 1.5px;
+            y: 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #F2F0FF;
+        }
+    }
+}
+

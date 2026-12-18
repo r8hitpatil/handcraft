@@ -1,0 +1,70 @@
+// Loading Style 0: Reactor core — rainbow ring + 2 counter-rotating orbit rings + pulsing core.
+export component ReactorCore inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 44px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <bool> charged: root.progress >= 0.98;
+    property <[color]> rainbow: [#22D3EE, #A78BFA, #F472B6, #FB7185, #FBBF24, #A3E635, #22D3EE, #A78BFA];
+
+    // Layer 1: Soft outer glow
+    Rectangle {
+        x: (parent.width - 22px) / 2;
+        y: 0px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.accent.with-alpha(charged ? 0.28 : 0.14);
+    }
+
+    // Layer 2: Rainbow segmented ring (charges up with progress, spins fast when charged)
+    Rectangle {
+        x: (parent.width - 20px) / 2;
+        y: 1px;
+        width: 20px;
+        height: 20px;
+        background: transparent;
+        transform-rotation: (charged ? root.t * 320deg : root.t * 45deg);
+
+        for seg[idx] in root.rainbow: Rectangle {
+            property <angle> a: idx * 45deg - 90deg;
+            x: parent.width / 2 + 8.5px * cos(a) - 1.5px;
+            y: parent.height / 2 + 8.5px * sin(a) - 1.5px;
+            width: 3px;
+            height: 2px;
+            border-radius: 1px;
+            transform-rotation: a + 90deg;
+            background: seg;
+            opacity: clamp((charged ? 1.0 : root.progress) * 8.0 - idx, 0.12, 1.0);
+        }
+    }
+
+    // Layer 3: Counter-rotating thin orbit + pulsing glowing core dot
+    Rectangle {
+        x: (parent.width - 12px) / 2;
+        y: 5px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #F472B6.with-alpha(0.55);
+        background: transparent;
+        transform-rotation: -root.t * 180deg;
+    }
+    Rectangle {
+        property <length> core-sz: 4px + 2px * abs(sin((root.t * 4.5) * 1rad));
+        x: (parent.width - core-sz) / 2;
+        y: (parent.height - core-sz) / 2;
+        width: core-sz;
+        height: core-sz;
+        border-radius: core-sz / 2;
+        background: charged ? #F2F0FF : root.accent;
+    }
+}
+

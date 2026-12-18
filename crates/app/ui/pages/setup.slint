@@ -1,0 +1,654 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Palette, Accent, Type, Space, Motion } from "../theme.slint";
+import { NeonButton } from "../components/buttons.slint";
+import {
+    GlassPanel,
+    NeonToggle,
+    NeonComboBox,
+    NeonInput,
+    ProgressBar,
+    StatusChip,
+} from "../components/glass.slint";
+import { FeedbackIndicator } from "../components/feedback/indicator.slint";
+
+export component SetupWizardPage inherits Rectangle {
+    in-out property <int> step: 1; // 0 = What's new (update), 1..=6 = Setup steps
+    in property <bool> is-update: false;
+    in property <string> app-version: "0.1.0";
+    in property <string> whats-new-text: "";
+
+    // Step 2: Engine
+    in property <string> recommended-id: "";
+    in property <string> recommended-label: "Recommended local model";
+    in property <bool> engine-ready: false;
+    in property <float> download-progress: 0.0;
+    in property <bool> downloading: false;
+
+    in-out property <int> api-provider-index: 0;
+    in-out property <string> api-base-url: "";
+    in-out property <string> api-key: "";
+    in-out property <int> api-model-index: 0;
+    in-out property <string> api-model: "";
+    in property <bool> api-connected: false;
+    in property <string> api-status-text: "Not connected";
+
+    // Step 3: Auto mode
+    in-out property <bool> auto-enabled: true;
+    in-out property <bool> api-auto-opt-in: false;
+    in-out property <bool> api-all-apps: true;
+    in-out property <string> api-allowed-apps: "";
+
+    // Step 4: Look & feel
+    in-out property <int> typing-style: 0;
+    in-out property <int> loading-style: 0;
+    in-out property <int> accent-index: 0;
+    in-out property <bool> sound-enabled: true;
+
+    // Step 5: Try it
+    in-out property <string> try-text: "i recieved you mesage yesterdy";
+    in property <string> try-fixed: "";
+    in property <bool> try-busy: false;
+
+    // Step 6: Done
+    in-out property <bool> run-on-startup: true;
+
+    callback download-recommended();
+    callback connect-api(int, string, string, string);
+    callback test-api(int, string, string, string);
+    callback fetch-models(int, string, string);
+    in property <[string]> api-models: [];
+    private property <bool> fetch-pending: false;
+    callback try-fix(string);
+    callback finish-setup();
+    callback skip-setup();
+
+    pure function provider-models(idx: int) -> [string] {
+        if (idx == 0) { return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]; }
+        if (idx == 1) { return ["deepseek-chat", "deepseek-reasoner"]; }
+        if (idx == 2) { return ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]; }
+        if (idx == 3) { return ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]; }
+        if (idx == 4) { return ["nvidia/llama-3.1-nemotron-70b-instruct", "nvidia/nemotron-mini-4b-instruct"]; }
+        if (idx == 5) { return ["grok-2-latest", "grok-3-mini"]; }
+        return [];
+    }
+
+    pure function selected-model-name() -> string {
+        if (root.api-provider-index == 6) {
+            return root.api-model;
+        }
+        if (root.api-models.length > 0) {
+            return root.api-models[root.api-model-index];
+        }
+        return root.provider-models(root.api-provider-index)[root.api-model-index];
+    }
+
+    background: transparent;
+
+    Timer {
+        interval: 900ms;
+        running: root.fetch-pending;
+        triggered => {
+            root.fetch-pending = false;
+            root.fetch-models(root.api-provider-index, root.api-base-url, root.api-key);
+        }
+    }
+
+    VerticalLayout {
+        padding: Space.s16;
+        spacing: Space.s16;
+
+        // Neon step indicator (steps 1..=6)
+        if root.step >= 1: HorizontalLayout {
+            alignment: center;
+            spacing: 0px;
+
+            for s in [1, 2, 3, 4, 5, 6]: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: s <= root.step
+                        ? @linear-gradient(135deg, Accent.a 0%, Accent.b 100%)
+                        : Palette.glass-fill;
+                    border-width: 1px;
+                    border-color: s <= root.step ? Accent.a : Palette.glass-edge;
+                    drop-shadow-blur: s == root.step ? 14px : 0px;
+                    drop-shadow-color: Accent.a.with-alpha(0.55);
+
+                    Text {
+                        text: s;
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        font-weight: 700;
+                        color: Palette.ink-1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if s < 6: Rectangle {
+                    width: 36px;
+                    height: 2px;
+                    y: 11px;
+                    background: s < root.step
+                        ? @linear-gradient(90deg, Accent.a 0%, Accent.b 100%)
+                        : Palette.glass-edge;
+                }
+            }
+        }
+
+        // Main wizard card area
+        GlassPanel {
+            vertical-stretch: 1;
+            active-glow: true;
+
+            ScrollView {
+                content-width: self.width;
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    padding: Space.s16;
+                    spacing: Space.s12;
+                    alignment: start;
+
+                    // Step 0: What's new after update
+                    if root.step == 0: VerticalLayout {
+                        spacing: Space.s12;
+
+                        Text {
+                            text: "What's new in v" + root.app-version;
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        GlassPanel {
+                            corner-radius: Palette.r-sm;
+                            VerticalLayout {
+                                padding: Space.s12;
+                                Text {
+                                    text: root.whats-new-text;
+                                    font-family: Palette.font-ui;
+                                    font-size: Type.body;
+                                    color: Palette.ink-2;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: end;
+                            NeonButton {
+                                text: "Review setup";
+                                kind: "secondary";
+                                clicked => { root.step = 2; }
+                            }
+                            NeonButton {
+                                text: "Continue";
+                                kind: "primary";
+                                clicked => { root.finish-setup(); }
+                            }
+                        }
+                    }
+
+                    // Step 1: Welcome
+                    if root.step == 1: VerticalLayout {
+                        spacing: Space.s16;
+                        alignment: center;
+
+                        StatusChip {
+                            text: "Handcraft v" + root.app-version;
+                            dot-color: Accent.a;
+                            active: true;
+                        }
+
+                        Text {
+                            text: "Handcraft fixes your writing in any app";
+                            font-family: Palette.font-display;
+                            font-size: 24px;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Private local AI or fast cloud APIs — automatic typo fixing, red spelling underlines, and one-click rewrite anywhere you type.";
+                            font-family: Palette.font-ui;
+                            font-size: Type.body;
+                            color: Palette.ink-2;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            NeonButton {
+                                text: "Start";
+                                kind: "primary";
+                                clicked => { root.step = 2; }
+                            }
+                        }
+                    }
+
+                    // Step 2: Choose engine
+                    if root.step == 2: VerticalLayout {
+                        spacing: Space.s12;
+
+                        Text {
+                            text: "Choose your writing engine";
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s12;
+
+                            // Local card
+                            GlassPanel {
+                                horizontal-stretch: 1;
+                                active-glow: root.engine-ready && !root.api-connected;
+                                VerticalLayout {
+                                    padding: Space.s12;
+                                    spacing: Space.s8;
+
+                                    Text {
+                                        text: "Local (private, offline)";
+                                        font-family: Palette.font-display;
+                                        font-size: Type.heading;
+                                        font-weight: 700;
+                                        color: Palette.ink-1;
+                                    }
+
+                                    Text {
+                                        text: root.recommended-label;
+                                        font-family: Palette.font-ui;
+                                        font-size: Type.body;
+                                        color: Palette.ink-2;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.downloading: ProgressBar {
+                                        progress: root.download-progress;
+                                    }
+
+                                    NeonButton {
+                                        text: root.downloading ? "Downloading..." : "Download & use";
+                                        kind: "primary";
+                                        enabled: !root.downloading && root.recommended-id != "";
+                                        clicked => { root.download-recommended(); }
+                                    }
+                                }
+                            }
+
+                            // API card
+                            GlassPanel {
+                                horizontal-stretch: 1;
+                                active-glow: root.api-connected;
+                                VerticalLayout {
+                                    padding: Space.s12;
+                                    spacing: Space.s8;
+
+                                    Text {
+                                        text: "API (fast, low RAM)";
+                                        font-family: Palette.font-display;
+                                        font-size: Type.heading;
+                                        font-weight: 700;
+                                        color: Palette.ink-1;
+                                    }
+
+                                    Text {
+                                        text: root.api-status-text;
+                                        wrap: word-wrap;
+                                        font-family: Palette.font-ui;
+                                        font-size: Type.caption;
+                                        color: root.api-connected ? Accent.a : Palette.ink-2;
+                                    }
+
+                                    NeonComboBox {
+                                        model: ["Gemini", "DeepSeek", "OpenAI", "Claude", "Nemotron", "Grok", "Custom"];
+                                        current-index <=> root.api-provider-index;
+                                        selected(i) => {
+                                            root.api-model-index = 0;
+                                            root.fetch-models(i, root.api-base-url, root.api-key);
+                                        }
+                                    }
+
+                                    NeonInput {
+                                        placeholder-text: "Paste API key...";
+                                        input-type: password;
+                                        text <=> root.api-key;
+                                        edited => { root.fetch-pending = true; }
+                                    }
+
+                                    if root.api-provider-index == 6: NeonInput {
+                                        placeholder-text: "Base URL";
+                                        text <=> root.api-base-url;
+                                    }
+
+                                    if root.api-provider-index != 6: NeonComboBox {
+                                        model: root.api-models.length > 0 ? root.api-models : root.provider-models(root.api-provider-index);
+                                        current-index <=> root.api-model-index;
+                                    }
+
+                                    if root.api-provider-index == 6: NeonInput {
+                                        placeholder-text: "Model name";
+                                        text <=> root.api-model;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Space.s8;
+                                        NeonButton {
+                                            text: "Test";
+                                            kind: "secondary";
+                                            clicked => {
+                                                root.test-api(root.api-provider-index, root.api-base-url, root.api-key, root.selected-model-name());
+                                            }
+                                        }
+                                        NeonButton {
+                                            text: "Connect";
+                                            kind: "primary";
+                                            clicked => {
+                                                root.connect-api(root.api-provider-index, root.api-base-url, root.api-key, root.selected-model-name());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: space-between;
+                            NeonButton {
+                                text: "Skip for now";
+                                kind: "quiet";
+                                clicked => { root.skip-setup(); }
+                            }
+                            HorizontalLayout {
+                                spacing: Space.s8;
+                                NeonButton {
+                                    text: "Back";
+                                    kind: "secondary";
+                                    clicked => { root.step = 1; }
+                                }
+                                NeonButton {
+                                    text: "Next";
+                                    kind: "primary";
+                                    enabled: root.engine-ready || root.api-connected;
+                                    clicked => { root.step = 3; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Step 3: Auto mode
+                    if root.step == 3: VerticalLayout {
+                        spacing: Space.s12;
+
+                        Text {
+                            text: "Auto mode";
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        NeonToggle {
+                            text: "Fix sentences quietly after I stop typing";
+                            checked <=> root.auto-enabled;
+                        }
+
+                        if root.api-connected: VerticalLayout {
+                            spacing: Space.s8;
+
+                            NeonToggle {
+                                text: "Let auto mode send sentences to my API provider";
+                                checked <=> root.api-auto-opt-in;
+                            }
+
+                            NeonToggle {
+                                text: "Allow in all apps";
+                                enabled: root.api-auto-opt-in;
+                                checked <=> root.api-all-apps;
+                            }
+
+                            if !root.api-all-apps: NeonInput {
+                                enabled: root.api-auto-opt-in;
+                                placeholder-text: "Allowed apps (e.g. notepad.exe, winword.exe)";
+                                text <=> root.api-allowed-apps;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: end;
+                            NeonButton {
+                                text: "Back";
+                                kind: "secondary";
+                                clicked => { root.step = 2; }
+                            }
+                            NeonButton {
+                                text: "Next";
+                                kind: "primary";
+                                clicked => { root.step = 4; }
+                            }
+                        }
+                    }
+
+                    // Step 4: Look & feel
+                    if root.step == 4: VerticalLayout {
+                        spacing: Space.s12;
+
+                        Text {
+                            text: "Look & feel";
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            Text {
+                                text: "Typing style";
+                                color: Palette.ink-2;
+                                vertical-alignment: center;
+                                min-width: 110px;
+                            }
+                            NeonComboBox {
+                                horizontal-stretch: 1;
+                                model: ["Plasma wave", "Neon spectrum", "Holo scanline", "Particle stream", "DNA helix", "Glitch bars", "Energy ribbon", "Pulse grid", "Nebula wave", "Cyber sparks"];
+                                current-index <=> root.typing-style;
+                            }
+                            FeedbackIndicator {
+                                width: 110px;
+                                height: 28px;
+                                mode: "typing";
+                                typing-style: root.typing-style;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            Text {
+                                text: "Loading style";
+                                color: Palette.ink-2;
+                                vertical-alignment: center;
+                                min-width: 110px;
+                            }
+                            NeonComboBox {
+                                horizontal-stretch: 1;
+                                model: ["Reactor core", "Quantum orbit", "Hyper-sweep bar", "Holo scanner", "Neon heartbeat", "Aurora flow", "Hex charge", "Warp tunnel", "Prism vortex", "Starlight ring"];
+                                current-index <=> root.loading-style;
+                            }
+                            FeedbackIndicator {
+                                width: 110px;
+                                height: 28px;
+                                mode: "loading";
+                                preview-loop: true;
+                                loading-style: root.loading-style;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            Text {
+                                text: "Accent preset";
+                                color: Palette.ink-2;
+                                vertical-alignment: center;
+                                min-width: 110px;
+                            }
+                            NeonComboBox {
+                                horizontal-stretch: 1;
+                                model: ["Cyber", "Synthwave", "Matrix", "Solar", "Lavender and mint", "Dusk", "Sage"];
+                                current-index <=> root.accent-index;
+                            }
+                        }
+
+                        NeonToggle {
+                            text: "Play soft sounds";
+                            checked <=> root.sound-enabled;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: end;
+                            NeonButton {
+                                text: "Back";
+                                kind: "secondary";
+                                clicked => { root.step = 3; }
+                            }
+                            NeonButton {
+                                text: "Next";
+                                kind: "primary";
+                                clicked => { root.step = 5; }
+                            }
+                        }
+                    }
+
+                    // Step 5: Try it
+                    if root.step == 5: VerticalLayout {
+                        spacing: Space.s12;
+
+                        Text {
+                            text: "Try it";
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        TextEdit {
+                            height: 84px;
+                            text <=> root.try-text;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s12;
+                            NeonButton {
+                                text: root.try-busy ? "Fixing..." : "Run fix";
+                                kind: "primary";
+                                enabled: !root.try-busy;
+                                clicked => { root.try-fix(root.try-text); }
+                            }
+                            if root.try-busy: FeedbackIndicator {
+                                width: 120px;
+                                height: 28px;
+                                mode: "loading";
+                                preview-loop: true;
+                                loading-style: root.loading-style;
+                            }
+                        }
+
+                        if root.try-fixed != "": GlassPanel {
+                            corner-radius: Palette.r-sm;
+                            active-glow: true;
+                            VerticalLayout {
+                                padding: Space.s12;
+                                spacing: Space.s4;
+                                Text {
+                                    text: "Fixed:";
+                                    font-size: Type.caption;
+                                    color: Palette.neon-lime;
+                                }
+                                Text {
+                                    text: root.try-fixed;
+                                    font-size: Type.body;
+                                    color: Palette.ink-1;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        GlassPanel {
+                            corner-radius: Palette.r-sm;
+                            VerticalLayout {
+                                padding: Space.s12;
+                                spacing: Space.s4;
+                                Text {
+                                    text: "Shortcuts: Ctrl+Alt+Space (popup) · Ctrl+Alt+Z (undo) · Ctrl+Alt+O (original) · Ctrl+Alt+P (pause app) · Ctrl+Alt+H (pill)";
+                                    font-size: Type.caption;
+                                    color: Palette.ink-2;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: end;
+                            NeonButton {
+                                text: "Back";
+                                kind: "secondary";
+                                clicked => { root.step = 4; }
+                            }
+                            NeonButton {
+                                text: "Next";
+                                kind: "primary";
+                                clicked => { root.step = 6; }
+                            }
+                        }
+                    }
+
+                    // Step 6: Done
+                    if root.step == 6: VerticalLayout {
+                        spacing: Space.s16;
+
+                        Text {
+                            text: "You're ready to go";
+                            font-family: Palette.font-display;
+                            font-size: Type.title;
+                            font-weight: 700;
+                            color: Palette.ink-1;
+                        }
+
+                        NeonToggle {
+                            text: "Start with Windows";
+                            checked <=> root.run-on-startup;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.s8;
+                            alignment: end;
+                            NeonButton {
+                                text: "Back";
+                                kind: "secondary";
+                                clicked => { root.step = 5; }
+                            }
+                            NeonButton {
+                                text: "Finish";
+                                kind: "primary";
+                                clicked => { root.finish-setup(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

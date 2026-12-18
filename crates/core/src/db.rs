@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 
 /// Current SQLite schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Errors raised while opening, checking, or migrating the SQLite database.
 #[derive(Debug, Error)]
@@ -197,6 +197,10 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
         conn.execute_batch(SCHEMA_V1)?;
     }
 
+    if version < 2 {
+        conn.execute_batch(SCHEMA_V2)?;
+    }
+
     Ok(())
 }
 
@@ -262,13 +266,38 @@ PRAGMA user_version = 1;
 COMMIT;
 ";
 
+const SCHEMA_V2: &str = "
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS fix_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('auto','manual')),
+    process_name TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    changed_words INTEGER NOT NULL,
+    reverted INTEGER NOT NULL DEFAULT 0,
+    marked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_fix_history_created
+    ON fix_history(created_at);
+
+ALTER TABLE cache_entry ADD COLUMN marked INTEGER NOT NULL DEFAULT 0;
+
+PRAGMA user_version = 2;
+
+COMMIT;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::temp_dir;
 
     #[test]
-    fn migration_sets_user_version_1() {
+    fn migration_sets_user_version_2() {
         let dir = temp_dir("db-migrate");
         let db_path = dir.join("handcraft.db");
         let db = Db::open(&db_path).expect("open db");
@@ -276,7 +305,7 @@ mod tests {
         let version: u32 = db
             .with_conn(|conn| conn.query_row("PRAGMA user_version;", [], |row| row.get(0)))
             .expect("query user_version");
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
 
         let expected_tables = [
             "cache_entry",
@@ -284,6 +313,7 @@ mod tests {
             "installed_model",
             "download_job",
             "hardware_profile",
+            "fix_history",
         ];
         for table in expected_tables {
             let exists: bool = db
@@ -313,7 +343,7 @@ mod tests {
         let version: u32 = db
             .with_conn(|conn| conn.query_row("PRAGMA user_version;", [], |row| row.get(0)))
             .expect("query user_version");
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
 
         let corrupt_files: Vec<_> = std::fs::read_dir(&dir)
             .expect("read dir")
@@ -321,6 +351,55 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
             .collect();
         assert_eq!(corrupt_files.len(), 1);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2() {
+        let dir = temp_dir("db-migrate-v1-v2");
+        let db_path = dir.join("handcraft.db");
+        {
+            let conn = Connection::open(&db_path).expect("create v1 db");
+            conn.execute_batch(SCHEMA_V1).expect("apply v1 schema");
+            let v: u32 = conn
+                .query_row("PRAGMA user_version;", [], |row| row.get(0))
+                .expect("query v1");
+            assert_eq!(v, 1);
+        }
+
+        let db = Db::open(&db_path).expect("migrate v1 db to v2");
+        let version: u32 = db
+            .with_conn(|conn| conn.query_row("PRAGMA user_version;", [], |row| row.get(0)))
+            .expect("query v2");
+        assert_eq!(version, 2);
+
+        let has_fix_history: bool = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fix_history');",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .expect("check fix_history");
+        assert!(has_fix_history);
+
+        let has_marked_col: bool = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare("PRAGMA table_info(cache_entry);")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let name: String = row.get(1)?;
+                    if name == "marked" {
+                        return Ok::<bool, rusqlite::Error>(true);
+                    }
+                }
+                Ok::<bool, rusqlite::Error>(false)
+            })
+            .expect("check cache_entry.marked");
+        assert!(has_marked_col);
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

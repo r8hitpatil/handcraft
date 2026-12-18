@@ -1,0 +1,67 @@
+// Typing Style 4: DNA helix — two twisting neon strands with depth-faded rungs.
+export component DnaHelix inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 96px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    for i in 12: Rectangle {
+        property <float> a: root.t * 4.2 + i * 0.55;
+        property <length> y1: 11px + 6px * sin(a * 1rad);
+        property <length> y2: 11px - 6px * sin(a * 1rad);
+        property <float> depth: abs(cos(a * 1rad));
+        x: 6px + i * 7.5px;
+        y: 0px;
+        width: 5px;
+        height: 22px;
+        background: transparent;
+
+        // Layer 3: Depth-faded rung
+        Rectangle {
+            x: 2px;
+            y: Math.min(y1, y2);
+            width: 1px;
+            height: Math.max(1px, abs(y1 - y2));
+            background: #A78BFA.with-alpha(0.2 + 0.5 * depth);
+        }
+        // Layer 1: Glow halos
+        Rectangle {
+            x: 0px;
+            y: y1 - 2.5px;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: root.accent.with-alpha(0.28);
+        }
+        Rectangle {
+            x: 0px;
+            y: y2 - 2.5px;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: #F472B6.with-alpha(0.28);
+        }
+        // Layer 2: Core strand nodes
+        Rectangle {
+            x: 1px;
+            y: y1 - 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: root.accent;
+        }
+        Rectangle {
+            x: 1px;
+            y: y2 - 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: #F472B6;
+        }
+    }
+}
+

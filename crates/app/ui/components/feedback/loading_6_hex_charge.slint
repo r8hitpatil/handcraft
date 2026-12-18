@@ -1,0 +1,55 @@
+// Loading Style 6: Hex charge — 7 honeycomb cells lighting up with progress, then rippling.
+export component HexCharge inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 84px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <bool> full: root.progress >= 0.95;
+
+    for i in 7: Rectangle {
+        property <float> threshold: (i + 1) / 7.0;
+        property <float> ripple: 0.4 + 0.6 * abs(sin((root.t * 4.5 - i * 0.5) * 1rad));
+        property <float> lit: full ? ripple : (root.progress >= threshold ? 1.0 : 0.18);
+        x: 6px + i * 10.5px;
+        y: (i - floor(i / 2) * 2 == 0) ? 4px : 8px;
+        width: 9px;
+        height: 9px;
+        background: transparent;
+        opacity: lit;
+
+        // Layer 1: Glow
+        Rectangle {
+            width: 9px;
+            height: 9px;
+            border-radius: 2.5px;
+            transform-rotation: 45deg;
+            background: root.accent.with-alpha(0.32);
+        }
+        // Layer 2: Core cell
+        Rectangle {
+            x: 1.5px;
+            y: 1.5px;
+            width: 6px;
+            height: 6px;
+            border-radius: 1.5px;
+            transform-rotation: 45deg;
+            background: root.accent.mix(#F472B6, i / 6.0);
+        }
+        // Layer 3: Center spark
+        Rectangle {
+            x: 3.5px;
+            y: 3.5px;
+            width: 2px;
+            height: 2px;
+            border-radius: 1px;
+            background: #F2F0FF;
+        }
+    }
+}
+

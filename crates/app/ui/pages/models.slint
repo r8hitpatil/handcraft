@@ -1,5 +1,6 @@
-import { Palette, Type, Space, Motion } from "../theme.slint";
-import { StoneButton } from "../components/buttons.slint";
+import { Palette, Accent, Type, Space, Motion } from "../theme.slint";
+import { NeonButton } from "../components/buttons.slint";
+import { GlassPanel, StatusChip, ProgressBar } from "../components/glass.slint";
 
 export struct ModelRowItem {
     id: string,
@@ -39,7 +40,15 @@ export component ModelsPage inherits Rectangle {
     callback delete-model(string);
     callback import-gguf();
 
-    background: Palette.stone-900;
+    private property <bool> entered: false;
+
+    Timer {
+        running: !root.entered;
+        interval: 16ms;
+        triggered => { root.entered = true; }
+    }
+
+    background: transparent;
 
     VerticalLayout {
         padding: Space.s16;
@@ -49,32 +58,42 @@ export component ModelsPage inherits Rectangle {
             spacing: Space.s8;
             Text {
                 text: "Models";
+                font-family: Palette.font-display;
                 font-size: Type.title;
                 font-weight: 700;
+                letter-spacing: 0.3px;
                 color: Palette.ink-1;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            StoneButton {
+            NeonButton {
                 text: "Import GGUF...";
                 kind: "secondary";
                 clicked => { root.import-gguf(); }
             }
-            StoneButton {
+            NeonButton {
                 text: "Refresh";
                 kind: "quiet";
                 clicked => { root.refresh-models(); }
             }
         }
 
-        if recommendation-reason != "" : Rectangle {
-            background: below-minimum ? Palette.danger-bg : Palette.stone-800;
-            border-radius: Palette.r-sm;
-            border-width: 1px;
-            border-color: below-minimum ? Palette.danger : Palette.signal;
+        if recommendation-reason != "" : GlassPanel {
+            active-glow: !below-minimum;
+            border-color: below-minimum ? Palette.neon-red.with-alpha(0.7) : Accent.a.with-alpha(0.6);
+
             HorizontalLayout {
                 padding: Space.s12;
-                spacing: Space.s8;
+                spacing: Space.s12;
+
+                Rectangle {
+                    width: 4px;
+                    border-radius: 2px;
+                    background: below-minimum
+                        ? Palette.neon-red
+                        : @linear-gradient(180deg, Accent.a 0%, Accent.b 100%);
+                }
+
                 Text {
                     text: root.recommendation-reason;
                     font-size: Type.body;
@@ -83,7 +102,7 @@ export component ModelsPage inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                if recommended-model-id != "" : StoneButton {
+                if recommended-model-id != "" : NeonButton {
                     text: "Use recommended";
                     kind: "primary";
                     clicked => { root.use-recommended(); }
@@ -91,37 +110,37 @@ export component ModelsPage inherits Rectangle {
             }
         }
 
-        if show-slow-banner : Rectangle {
-            background: Palette.danger-bg;
-            border-radius: Palette.r-sm;
-            border-width: 1px;
-            border-color: Palette.danger;
+        if show-slow-banner : GlassPanel {
+            border-color: Palette.neon-amber.with-alpha(0.7);
             HorizontalLayout {
                 padding: Space.s8;
                 spacing: Space.s8;
                 Text {
                     text: "Active model is slower than recommended on this PC.";
                     font-size: Type.caption;
-                    color: Palette.ink-1;
+                    color: Palette.neon-amber;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                if recommended-model-id != "" : StoneButton {
+                if recommended-model-id != "" : NeonButton {
                     text: "Switch to recommended";
                     kind: "secondary";
+                    compact: true;
                     clicked => { root.use-recommended(); }
                 }
             }
         }
 
-        Rectangle {
-            background: Palette.stone-800;
-            border-radius: Palette.r-sm;
-            border-width: 1px;
-            border-color: Palette.stone-700;
+        GlassPanel {
+            corner-radius: Palette.r-sm;
             HorizontalLayout {
                 padding: Space.s12;
                 spacing: Space.s8;
+                StatusChip {
+                    text: "Hardware";
+                    dot-color: Accent.a;
+                    active: true;
+                }
                 Text {
                     text: root.hardware-summary;
                     font-size: Type.caption;
@@ -130,9 +149,10 @@ export component ModelsPage inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                StoneButton {
+                NeonButton {
                     text: root.speed-test-running ? "Testing..." : "Run speed test";
                     kind: "secondary";
+                    compact: true;
                     enabled: !root.speed-test-running;
                     clicked => { root.run-speed-test(); }
                 }
@@ -141,61 +161,80 @@ export component ModelsPage inherits Rectangle {
 
         Flickable {
             vertical-stretch: 1;
+            content-width: self.width;
             VerticalLayout {
+                alignment: start;
                 spacing: Space.s8;
-                for item in root.models : Rectangle {
-                    background: Palette.stone-800;
-                    border-radius: Palette.r-sm;
-                    border-width: 1px;
-                    border-color: item.is-active ? Palette.signal : Palette.stone-700;
+                for item[idx] in root.models : GlassPanel {
+                    vertical-stretch: 0;
+                    active-glow: item.is-active;
+                    hover-pop: true;
+                    stagger-index: idx;
+                    anim-tick: root.entered;
+                    corner-radius: Palette.r-sm;
+
                     VerticalLayout {
                         padding: Space.s12;
-                        spacing: Space.s4;
+                        spacing: Space.s8;
+
                         HorizontalLayout {
                             spacing: Space.s8;
                             Text {
                                 text: item.display-name;
+                                font-family: Palette.font-display;
                                 font-size: Type.heading;
-                                font-weight: 600;
+                                font-weight: 700;
+                                letter-spacing: 0.3px;
                                 color: Palette.ink-1;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
-                            Text {
+                            StatusChip {
                                 text: item.status-text;
-                                font-size: Type.caption;
-                                color: item.is-active ? Palette.signal : Palette.ink-2;
+                                active: item.is-active;
+                                dot-color: item.is-active ? Palette.neon-lime
+                                    : item.status-kind == "downloading" ? Accent.a
+                                    : item.status-kind == "installed" || item.status-kind == "imported" ? Palette.neon-violet
+                                    : Palette.ink-3;
                             }
                         }
+
                         Text {
                             text: item.size-text + " · " + item.ram-text + " · " + item.languages + " · " + item.license-text;
                             font-size: Type.caption;
                             color: Palette.ink-2;
                             wrap: word-wrap;
                         }
+
+                        if item.status-kind == "downloading" || item.status-kind == "paused" || item.status-kind == "verifying" : ProgressBar {
+                            progress: item.progress;
+                        }
+
                         HorizontalLayout {
+                            vertical-stretch: 0;
                             spacing: Space.s8;
                             alignment: end;
-                            if item.status-kind == "not-downloaded" : StoneButton {
+                            if item.status-kind == "not-downloaded" : NeonButton {
                                 text: "Download";
                                 kind: "primary";
                                 clicked => { root.download-model(item.id); }
                             }
-                            if item.status-kind == "downloading" : StoneButton {
+                            if item.status-kind == "downloading" : NeonButton {
                                 text: "Pause";
                                 kind: "secondary";
                                 clicked => { root.pause-download(item.id); }
                             }
-                            if item.status-kind == "paused" : StoneButton {
+                            if item.status-kind == "paused" : NeonButton {
                                 text: "Resume";
                                 kind: "primary";
                                 clicked => { root.download-model(item.id); }
                             }
-                            if (item.status-kind == "installed" || item.status-kind == "imported") && !item.is-active : StoneButton {
+                            if (item.status-kind == "installed" || item.status-kind == "imported") && !item.is-active : NeonButton {
                                 text: "Use";
                                 kind: "primary";
                                 clicked => { root.use-model(item.id); }
                             }
-                            if item.status-kind == "installed" || item.status-kind == "active" || item.status-kind == "imported" : StoneButton {
+                            if item.status-kind == "installed" || item.status-kind == "active" || item.status-kind == "imported" : NeonButton {
                                 text: item.is-imported ? "Remove" : "Delete";
                                 kind: "danger";
                                 clicked => {
@@ -213,15 +252,12 @@ export component ModelsPage inherits Rectangle {
     if show-override-confirm : Rectangle {
         width: 100%;
         height: 100%;
-        background: #00000099;
+        background: #07060D.with-alpha(0.55);
         TouchArea {}
-        Rectangle {
+        GlassPanel {
             width: 360px;
             height: 150px;
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
+            active-glow: true;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s12;
@@ -235,12 +271,12 @@ export component ModelsPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Space.s8;
                     alignment: end;
-                    StoneButton {
+                    NeonButton {
                         text: "Cancel";
                         kind: "quiet";
                         clicked => { root.show-override-confirm = false; }
                     }
-                    StoneButton {
+                    NeonButton {
                         text: "Use anyway";
                         kind: "danger";
                         clicked => {
@@ -256,15 +292,12 @@ export component ModelsPage inherits Rectangle {
     if show-delete-confirm : Rectangle {
         width: 100%;
         height: 100%;
-        background: #00000099;
+        background: #07060D.with-alpha(0.55);
         TouchArea {}
-        Rectangle {
+        GlassPanel {
             width: 340px;
             height: 140px;
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
+            active-glow: true;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s12;
@@ -277,12 +310,12 @@ export component ModelsPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: Space.s8;
                     alignment: end;
-                    StoneButton {
+                    NeonButton {
                         text: "Cancel";
                         kind: "quiet";
                         clicked => { root.show-delete-confirm = false; }
                     }
-                    StoneButton {
+                    NeonButton {
                         text: "Delete";
                         kind: "danger";
                         clicked => {

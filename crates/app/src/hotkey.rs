@@ -40,10 +40,12 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
         .map_err(|err| format!("Failed to register Ctrl+Alt+Space: {err}"))?;
 
     let undo = HotKey::new(ca, Code::KeyZ);
+    let restore = HotKey::new(ca, Code::KeyO);
     let hide = HotKey::new(ca, Code::KeyH);
     let pause = HotKey::new(ca, Code::KeyP);
     for (key, name) in [
         (undo, "Ctrl+Alt+Z"),
+        (restore, "Ctrl+Alt+O"),
         (hide, "Ctrl+Alt+H"),
         (pause, "Ctrl+Alt+P"),
     ] {
@@ -54,7 +56,14 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
     }
     let accept = HotKey::new(None, Code::Tab);
 
-    let ids = (popup.id(), undo.id(), hide.id(), pause.id(), accept.id());
+    let ids = (
+        popup.id(),
+        undo.id(),
+        restore.id(),
+        hide.id(),
+        pause.id(),
+        accept.id(),
+    );
     let sender = rt.sender();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
         if event.state != HotKeyState::Pressed {
@@ -65,10 +74,12 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
         } else if event.id == ids.1 {
             AppCommand::UndoAuto
         } else if event.id == ids.2 {
-            AppCommand::TogglePill
+            AppCommand::RestoreOriginal
         } else if event.id == ids.3 {
-            AppCommand::PauseCurrentApp
+            AppCommand::TogglePill
         } else if event.id == ids.4 {
+            AppCommand::PauseCurrentApp
+        } else if event.id == ids.5 {
             AppCommand::AcceptSuggestion
         } else {
             return;

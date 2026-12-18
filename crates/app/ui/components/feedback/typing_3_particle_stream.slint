@@ -1,0 +1,55 @@
+// Typing Style 3: Particle stream — 20 glowing particles flowing along a wavy path.
+export component ParticleStream inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 100px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    for i in 20: Rectangle {
+        property <float> seed: i * 0.17;
+        property <float> speed: 0.45 + (i - floor(i / 3) * 3) * 0.12;
+        property <float> p: (seed + root.t * speed) - floor(seed + root.t * speed);
+        property <float> fade: 1.0 - abs(p - 0.5) * 2.0;
+        property <length> px: 4px + p * 90px;
+        property <length> py: 11px + 6px * sin((p * 6.28 + i) * 1rad);
+        x: px - 3px;
+        y: py - 3px;
+        width: 6px;
+        height: 6px;
+        background: transparent;
+        opacity: clamp(fade * 1.4, 0.0, 1.0);
+
+        // Layer 1: Glow halo
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: (i - floor(i / 2) * 2 == 0 ? root.accent : #A78BFA).with-alpha(0.32);
+        }
+        // Layer 2: Core particle
+        Rectangle {
+            x: 1.5px;
+            y: 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: (i - floor(i / 2) * 2 == 0 ? root.accent : #F472B6);
+        }
+        // Layer 3: Spark center
+        Rectangle {
+            x: 2.2px;
+            y: 2.2px;
+            width: 1.5px;
+            height: 1.5px;
+            border-radius: 0.75px;
+            background: #F2F0FF;
+        }
+    }
+}
+

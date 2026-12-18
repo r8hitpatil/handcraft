@@ -94,6 +94,10 @@ pub enum AutoStatus {
         /// Number of words changed.
         words: usize,
     },
+    /// The last fix was swapped back to the user's original text.
+    OriginalRestored,
+    /// Original text was copied because the field changed since the fix.
+    OriginalCopied,
     /// The engine saw nothing to fix.
     LooksGood,
     /// The result is waiting for the person to accept it.
@@ -109,6 +113,13 @@ pub enum AutoStatus {
     CantEdit(&'static str),
     /// The engine failed, with a short label.
     EngineProblem(&'static str),
+    /// An API provider failed, with the provider name and failure kind.
+    ApiProblem {
+        /// Human-readable provider name (e.g. `"DeepSeek"`).
+        provider: &'static str,
+        /// Failure category.
+        kind: ApiFailure,
+    },
 }
 
 impl AutoStatus {
@@ -120,6 +131,8 @@ impl AutoStatus {
             Self::WakingUp => "Waking up".to_string(),
             Self::Fixed { words: 1 } => "Fixed 1 word".to_string(),
             Self::Fixed { words } => format!("Fixed {words} words"),
+            Self::OriginalRestored => "Original restored".to_string(),
+            Self::OriginalCopied => "Original copied, the text changed since".to_string(),
             Self::LooksGood => "Looks good".to_string(),
             Self::Suggestion { words: 1 } => "1 change ready".to_string(),
             Self::Suggestion { words } => format!("{words} changes ready"),
@@ -127,6 +140,15 @@ impl AutoStatus {
             Self::NeedsSetup => "Pick a model or connect an API to start".to_string(),
             Self::CantEdit(reason) => format!("Can't edit here · {reason}"),
             Self::EngineProblem(label) => (*label).to_string(),
+            Self::ApiProblem { provider, kind } => match kind {
+                ApiFailure::KeyRejected => format!("{provider} key rejected"),
+                ApiFailure::Offline => "Offline".to_string(),
+                ApiFailure::RateLimited => "Rate limited · retrying soon".to_string(),
+                ApiFailure::Timeout => format!("{provider} is slow · timed out"),
+                ApiFailure::Server => format!("{provider} unavailable"),
+                ApiFailure::InsecureUrl => format!("{provider} address not allowed"),
+                ApiFailure::Other => format!("{provider} error"),
+            },
         }
     }
 

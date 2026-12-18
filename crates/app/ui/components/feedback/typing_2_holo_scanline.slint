@@ -1,0 +1,51 @@
+// Typing Style 2: Holo scanline — bright scan-head sweeping L->R with fading trail & interference.
+export component HoloScanline inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 100px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <float> pos: (root.t * 0.85) - floor(root.t * 0.85);
+
+    // Layer 3 (back): Faint horizontal interference lines
+    for row in [5px, 11px, 17px]: Rectangle {
+        x: 4px;
+        y: row;
+        width: 92px;
+        height: 1px;
+        background: root.accent.with-alpha(0.14);
+    }
+
+    // Layer 1: Glow trail
+    Rectangle {
+        x: 4px + Math.max(0, pos * 84 - 22) * 1px;
+        y: 8px;
+        width: 28px;
+        height: 6px;
+        border-radius: 3px;
+        background: @linear-gradient(90deg, transparent 0%, root.accent.with-alpha(0.32) 100%);
+    }
+
+    // Layer 2: Core neon scanline & bright head
+    Rectangle {
+        x: 4px + Math.max(0, pos * 84 - 16) * 1px;
+        y: 10px;
+        width: 18px;
+        height: 2px;
+        border-radius: 1px;
+        background: @linear-gradient(90deg, transparent 0%, root.accent 80%, #F2F0FF 100%);
+    }
+    Rectangle {
+        x: 4px + pos * 84px;
+        y: 6px;
+        width: 3px;
+        height: 10px;
+        border-radius: 1.5px;
+        background: #F2F0FF;
+    }
+}
+

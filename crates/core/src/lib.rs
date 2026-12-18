@@ -15,6 +15,7 @@ pub mod engine_config;
 pub mod error;
 pub mod fastpath;
 pub mod hardware;
+pub mod history;
 pub mod inference;
 pub mod models;
 pub mod prefs;
@@ -22,6 +23,7 @@ pub mod prompt;
 pub mod secret_vault;
 pub mod settings;
 pub mod sound;
+pub mod storage_cleaner;
 pub mod text;
 
 #[cfg(test)]

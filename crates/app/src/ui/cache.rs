@@ -52,8 +52,10 @@ pub async fn handle_load_cache_page(
             action: format_action(&row.action).into(),
             model_id: row.model_id.into(),
             preview: row.preview_60.into(),
+            marked: row.marked,
         })
         .collect();
+    let all_marked = !items.is_empty() && items.iter().all(|i| i.marked);
 
     let weak = main_weak.clone();
     // Intentionally ignore: UI event loop may have already exited during shutdown.
@@ -66,6 +68,7 @@ pub async fn handle_load_cache_page(
         win.set_cache_page(i32::try_from(page).unwrap_or(i32::MAX));
         win.set_cache_has_prev(has_prev);
         win.set_cache_has_next(has_next);
+        win.set_cache_page_selected(all_marked);
     });
 }
 
@@ -100,6 +103,70 @@ pub async fn handle_clear_all_cache(state: Arc<AppState>, main_weak: Weak<MainWi
             tracing::warn!(error = %err, "failed to clear cache");
             show_toast(&main_weak, err.to_string(), ToastKind::Error);
         }
+    }
+}
+
+/// Marks or unmarks a single cache entry and refreshes the page.
+pub async fn handle_set_cache_marked(
+    state: Arc<AppState>,
+    main_weak: Weak<MainWindow>,
+    id: i64,
+    marked: bool,
+    page: usize,
+) {
+    let cache = Arc::clone(&state.cache);
+    let res = tokio::task::spawn_blocking(move || cache.set_marked(id, marked)).await;
+    match res {
+        Ok(Ok(())) => handle_load_cache_page(state, main_weak, page).await,
+        Ok(Err(err)) => show_toast(&main_weak, err.to_string(), ToastKind::Error),
+        Err(err) => tracing::error!(error = %err, "set cache marked panicked"),
+    }
+}
+
+/// Marks or unmarks all cache entries currently shown on `page`.
+pub async fn handle_select_cache_page_marked(
+    state: Arc<AppState>,
+    main_weak: Weak<MainWindow>,
+    marked: bool,
+    page: usize,
+) {
+    let offset = u64::try_from(page.saturating_mul(CACHE_PAGE_SIZE)).unwrap_or(u64::MAX);
+    let limit = u64::try_from(CACHE_PAGE_SIZE).unwrap_or(50);
+    let cache = Arc::clone(&state.cache);
+    let res = tokio::task::spawn_blocking(move || {
+        let rows = cache.list_page(offset, limit)?;
+        for row in rows {
+            cache.set_marked(row.id, marked)?;
+        }
+        Ok::<_, handcraft_core::cache::CacheError>(())
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => handle_load_cache_page(state, main_weak, page).await,
+        Ok(Err(err)) => show_toast(&main_weak, err.to_string(), ToastKind::Error),
+        Err(err) => tracing::error!(error = %err, "select cache page panicked"),
+    }
+}
+
+/// Deletes all marked cache entries and refreshes the current page.
+pub async fn handle_delete_marked_cache(
+    state: Arc<AppState>,
+    main_weak: Weak<MainWindow>,
+    page: usize,
+) {
+    let cache = Arc::clone(&state.cache);
+    let res = tokio::task::spawn_blocking(move || cache.delete_marked()).await;
+    match res {
+        Ok(Ok(count)) => {
+            show_toast(
+                &main_weak,
+                format!("Deleted {count} marked cache entries"),
+                ToastKind::Success,
+            );
+            handle_load_cache_page(state, main_weak, page).await;
+        }
+        Ok(Err(err)) => show_toast(&main_weak, err.to_string(), ToastKind::Error),
+        Err(err) => tracing::error!(error = %err, "delete marked cache panicked"),
     }
 }
 

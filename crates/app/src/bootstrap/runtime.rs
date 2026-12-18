@@ -46,6 +46,15 @@ pub enum AppCommand {
         /// Model identifier.
         model: String,
     },
+    /// Fetches the live model list for a provider and key.
+    FetchModels {
+        /// Provider index from the Settings UI ComboBox.
+        provider_index: i32,
+        /// Custom OpenAI-compatible base URL (when provider_index == 6).
+        base_url: String,
+        /// Secret API key.
+        api_key: String,
+    },
     /// Disconnects the third-party API provider and returns to local mode.
     DisconnectApi,
     /// Asks the connected API to recommend a low-RAM local model.
@@ -94,8 +103,87 @@ pub enum AppCommand {
         /// Current page index to refresh.
         page: usize,
     },
+    /// Mark or unmark a cache entry.
+    SetCacheMarked {
+        /// Row ID.
+        id: i64,
+        /// Marked state.
+        marked: bool,
+        /// Current page index.
+        page: usize,
+    },
+    /// Mark or unmark all cache entries on the current page.
+    SelectCachePageMarked {
+        /// Marked state.
+        marked: bool,
+        /// Current page index.
+        page: usize,
+    },
+    /// Delete all marked cache entries.
+    DeleteMarkedCache {
+        /// Current page index.
+        page: usize,
+    },
     /// Clear all cached entries.
     ClearAllCache,
+    /// Load a page of fix history entries.
+    LoadHistoryPage {
+        /// Zero-based page index.
+        page: usize,
+    },
+    /// Delete a single history entry.
+    DeleteHistoryEntry {
+        /// Row ID to delete.
+        id: i32,
+        /// Current page index.
+        page: usize,
+    },
+    /// Mark or unmark a history entry.
+    SetHistoryMarked {
+        /// Row ID.
+        id: i32,
+        /// Marked state.
+        marked: bool,
+        /// Current page index.
+        page: usize,
+    },
+    /// Mark or unmark all history entries on the current page.
+    SelectHistoryPageMarked {
+        /// Marked state.
+        marked: bool,
+        /// Current page index.
+        page: usize,
+    },
+    /// Delete all marked history entries.
+    DeleteMarkedHistory {
+        /// Current page index.
+        page: usize,
+    },
+    /// Clear all history entries.
+    ClearAllHistory,
+    /// Copy history text to the clipboard.
+    CopyHistoryText {
+        /// Text to copy.
+        text: String,
+    },
+    /// Run storage cleanup immediately and update the Settings usage readout.
+    CleanStorageNow,
+    /// Load setup wizard recommendations, changelog, and readiness.
+    LoadSetupPage,
+    /// Run a live Fix pass inside the setup wizard's "Try it" step.
+    TrySetupFix {
+        /// Sample text from the embedded editor.
+        text: String,
+    },
+    /// Finish the setup wizard, persist prefs + autostart + done version.
+    FinishSetup {
+        /// Whether to start with Windows.
+        autostart: bool,
+        /// Preferences configured in the wizard.
+        prefs: Box<handcraft_core::prefs::Prefs>,
+    },
+    /// Open the main window directly on the Setup wizard page.
+    OpenMainSetup,
     /// Load hardware info, recommendation, and model list.
     LoadModelsPage,
     /// Run the memory bandwidth speed test.
@@ -130,6 +218,10 @@ pub enum AppCommand {
     StartAuto,
     /// Undo the last automatic fix.
     UndoAuto,
+    /// Restore the original text of the last fix.
+    RestoreOriginal,
+    /// Re-apply the last fix after restoring the original text.
+    ReapplyLast,
     /// Accept the suggestion waiting in the pill.
     AcceptSuggestion,
     /// A suggestion appeared or went away (the Tab shortcut follows it).
@@ -140,7 +232,10 @@ pub enum AppCommand {
     TogglePill,
     /// Save preferences edited in Settings.
     SavePrefs(Box<handcraft_core::prefs::Prefs>),
+    /// Turn auto mode on from the pill's "Auto ○" chip.
+    EnableAutoMode,
     /// Look up the recommended model for the setup card.
+    #[allow(dead_code)]
     PrepareSetupCard,
     /// Download the recommended model and make it active.
     DownloadRecommended,

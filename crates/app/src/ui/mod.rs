@@ -2,11 +2,14 @@
 
 pub mod auto;
 pub mod cache;
+pub mod history;
 pub mod models;
 pub mod pill;
 pub mod popup;
 pub mod settings;
+pub mod setup;
 pub mod toast;
+pub mod underline;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,13 +18,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use handcraft_core::inference::EngineStatus;
+use handcraft_core::sound::{Cue, cached_ui_wav};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{CloseRequestResponse, ComponentHandle, Weak};
 
 use crate::bootstrap::runtime::{AppCommand, BackgroundRuntime};
 use crate::bootstrap::state::AppState;
 use crate::hotkey::register_global_hotkey;
 use crate::ui::toast::{ToastKind, show_toast};
-use crate::{AppTray, MainWindow, PillWindow, PopupWindow, SetupWindow, StitchWindow};
+use crate::{
+    AppTray, MainWindow, PillWindow, PopupWindow, SetupWindow, SoundFx, StitchWindow,
+    UnderlineWindow,
+};
 
 /// Shared handle allowing background tasks to update the system tray status line.
 #[derive(Clone, Default)]
@@ -132,8 +141,62 @@ pub fn dispatch_command(
             AppCommand::DeleteCacheEntry { id, page } => {
                 cache::handle_delete_cache_entry(state, main_weak, id, page).await;
             }
+            AppCommand::SetCacheMarked { id, marked, page } => {
+                cache::handle_set_cache_marked(state, main_weak, id, marked, page).await;
+            }
+            AppCommand::SelectCachePageMarked { marked, page } => {
+                cache::handle_select_cache_page_marked(state, main_weak, marked, page).await;
+            }
+            AppCommand::DeleteMarkedCache { page } => {
+                cache::handle_delete_marked_cache(state, main_weak, page).await;
+            }
             AppCommand::ClearAllCache => {
                 cache::handle_clear_all_cache(state, main_weak).await;
+            }
+            AppCommand::LoadHistoryPage { page } => {
+                history::handle_load_history_page(state, main_weak, page).await;
+            }
+            AppCommand::DeleteHistoryEntry { id, page } => {
+                history::handle_delete_history_entry(state, main_weak, id, page).await;
+            }
+            AppCommand::SetHistoryMarked { id, marked, page } => {
+                history::handle_set_history_marked(state, main_weak, id, marked, page).await;
+            }
+            AppCommand::SelectHistoryPageMarked { marked, page } => {
+                history::handle_select_history_page_marked(state, main_weak, marked, page).await;
+            }
+            AppCommand::DeleteMarkedHistory { page } => {
+                history::handle_delete_marked_history(state, main_weak, page).await;
+            }
+            AppCommand::ClearAllHistory => {
+                history::handle_clear_all_history(state, main_weak).await;
+            }
+            AppCommand::CopyHistoryText { text } => {
+                history::handle_copy_history_text(state, main_weak, text).await;
+            }
+            AppCommand::CleanStorageNow => {
+                auto::handle_clean_storage_now(state, main_weak).await;
+            }
+            AppCommand::LoadSetupPage => {
+                setup::handle_load_setup_page(state, main_weak).await;
+            }
+            AppCommand::TrySetupFix { text } => {
+                setup::handle_try_setup_fix(state, main_weak, text).await;
+            }
+            AppCommand::FinishSetup { autostart, prefs } => {
+                setup::handle_finish_setup(state, main_weak, autostart, *prefs).await;
+            }
+            AppCommand::OpenMainSetup => {
+                setup::handle_load_setup_page(Arc::clone(&state), main_weak.clone()).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = main_weak.upgrade() {
+                        win.set_active_tab("setup".into());
+                        win.set_setup_step(1);
+                        let _ = win.show();
+                        win.set_acrylic(apply_window_glass(win.window()));
+                        win.set_window_active(true);
+                    }
+                });
             }
             AppCommand::LoadModelsPage => {
                 models::handle_load_models_page(state, main_weak).await;
@@ -166,6 +229,8 @@ pub fn dispatch_command(
             AppCommand::Shutdown => {}
             AppCommand::StartAuto => auto::start(state),
             AppCommand::UndoAuto => auto::handle_undo(state).await,
+            AppCommand::RestoreOriginal => auto::handle_restore_original(state).await,
+            AppCommand::ReapplyLast => auto::handle_reapply_last(state).await,
             AppCommand::AcceptSuggestion => auto::handle_accept(state).await,
             AppCommand::SuggestionVisible(on) => {
                 // Intentionally ignore: the event loop may already be shutting down.
@@ -175,7 +240,11 @@ pub fn dispatch_command(
             }
             AppCommand::PauseCurrentApp => auto::handle_pause_current_app(state).await,
             AppCommand::TogglePill => auto::handle_toggle_pill(state, main_weak).await,
-            AppCommand::SavePrefs(prefs) => auto::handle_save_prefs(state, *prefs).await,
+            AppCommand::SavePrefs(prefs) => {
+                auto::handle_save_prefs(Arc::clone(&state), *prefs).await;
+                auto::push_storage_status(&state, &main_weak);
+            }
+            AppCommand::EnableAutoMode => auto::handle_enable_auto_mode(state, main_weak).await,
             AppCommand::PrepareSetupCard => auto::handle_prepare_setup(state).await,
             AppCommand::DownloadRecommended => {
                 auto::handle_download_recommended(state, main_weak).await;
@@ -212,6 +281,14 @@ pub fn dispatch_command(
                 )
                 .await;
             }
+            AppCommand::FetchModels {
+                provider_index,
+                base_url,
+                api_key,
+            } => {
+                settings::handle_fetch_models(state, main_weak, provider_index, base_url, api_key)
+                    .await;
+            }
             AppCommand::DisconnectApi => {
                 settings::handle_disconnect_api(state, main_weak).await;
             }
@@ -233,6 +310,8 @@ pub struct GuiWindows {
     pub pill: PillWindow,
     /// The in-field stitch overlay.
     pub stitch: StitchWindow,
+    /// The spelling/grammar underline overlay.
+    pub underline: UnderlineWindow,
     /// The first-run setup card.
     pub setup: SetupWindow,
 }
@@ -243,6 +322,7 @@ pub fn run_gui(
     rt: &Rc<BackgroundRuntime>,
     tray_slot: &TraySlot,
     start_in_tray: bool,
+    after_install: bool,
     started_at: Instant,
 ) -> Result<(), slint::PlatformError> {
     let GuiWindows {
@@ -250,8 +330,10 @@ pub fn run_gui(
         popup,
         pill: pill_win,
         stitch: stitch_win,
+        underline: underline_win,
         setup: setup_win,
     } = windows;
+    underline::install(underline_win);
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
     wire_callbacks(&window, &popup, rt, &state);
     {
@@ -301,6 +383,8 @@ pub fn run_gui(
                 if let Some(win) = weak_open.upgrade() {
                     // Intentionally ignore: showing a window cannot recover if platform fails.
                     let _ = win.show();
+                    win.set_acrylic(apply_window_glass(win.window()));
+                    win.set_window_active(true);
                 }
             });
             let rt_pill = Rc::clone(rt);
@@ -327,6 +411,7 @@ pub fn run_gui(
     let weak_close = window.as_weak();
     window.window().on_close_requested(move || {
         if let Some(win) = weak_close.upgrade() {
+            win.set_window_active(false);
             // Intentionally ignore: hiding the window is best-effort on close request.
             let _ = win.hide();
         }
@@ -349,13 +434,101 @@ pub fn run_gui(
     rt.send(AppCommand::LoadModelsPage);
     rt.send(AppCommand::WarmStartup { start_in_tray });
 
-    if !start_in_tray {
+    let reduced = handcraft_os::prefers_reduced_motion();
+    window.global::<SoundFx>().set_reduced_motion(reduced);
+    popup.global::<SoundFx>().set_reduced_motion(reduced);
+
+    let st_sound_main = Arc::clone(&state);
+    window.global::<SoundFx>().on_play(move |kind| {
+        play_ui_sound(&st_sound_main, kind.as_str());
+    });
+    let st_sound_popup = Arc::clone(&state);
+    popup.global::<SoundFx>().on_play(move |kind| {
+        play_ui_sound(&st_sound_popup, kind.as_str());
+    });
+
+    // Pause animated background timers when MainWindow is minimized or unfocused.
+    let active_timer = slint::Timer::default();
+    let weak_active = window.as_weak();
+    active_timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(400),
+        move || {
+            let Some(win) = weak_active.upgrade() else {
+                return;
+            };
+            let is_active = win.window().is_visible()
+                && win
+                    .window()
+                    .with_winit_window(|w| w.has_focus() && !w.is_minimized().unwrap_or(false))
+                    .unwrap_or(true);
+            if win.get_window_active() != is_active {
+                win.set_window_active(is_active);
+            }
+        },
+    );
+
+    let stored_done = state
+        .prefs
+        .setup_done_version()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let is_update = !stored_done.is_empty() && stored_done != env!("CARGO_PKG_VERSION");
+    let show_setup =
+        after_install || stored_done != env!("CARGO_PKG_VERSION") || !state.readiness().is_ready();
+
+    if show_setup {
+        window.set_active_tab("setup".into());
+        window.set_setup_is_update(is_update);
+        window.set_setup_step(if is_update { 0 } else { 1 });
+        rt.send(AppCommand::LoadSetupPage);
+    }
+
+    if !start_in_tray || show_setup {
         window.show()?;
+        window.set_acrylic(apply_window_glass(window.window()));
+        window.set_window_active(true);
     }
 
     slint::run_event_loop_until_quit()?;
+    drop(active_timer);
     drop(tray);
     Ok(())
+}
+
+/// Applies Windows 11 acrylic backdrop to a Slint window, returning `false` on fallback.
+pub fn apply_window_glass(window: &slint::Window) -> bool {
+    let hwnd = window
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        })
+        .flatten();
+    hwnd.is_some_and(handcraft_os::apply_acrylic)
+}
+
+fn play_ui_sound(state: &AppState, kind: &str) {
+    let prefs = state.prefs_now();
+    if !prefs.sound_enabled || !prefs.ui_sounds || prefs.sound_volume == 0 {
+        return;
+    }
+    let cue = match kind {
+        "click" => Cue::UiClick,
+        "tab" => Cue::UiTab,
+        "toggle-on" => Cue::UiToggle { on: true },
+        "toggle-off" => Cue::UiToggle { on: false },
+        "hover" => {
+            if !prefs.hover_sounds {
+                return;
+            }
+            Cue::UiHover
+        }
+        "open" => Cue::UiOpen,
+        _ => return,
+    };
+    let wav = cached_ui_wav(cue, prefs.sound_volume);
+    handcraft_os::shell::play_wav(Arc::new(wav));
 }
 
 fn wire_callbacks(
@@ -373,6 +546,41 @@ fn wire_callbacks(
                 let prefs = auto::prefs_from_window(&win, &state.prefs_now());
                 rt.send(AppCommand::SavePrefs(Box::new(prefs)));
             }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_save_prefs(move || {
+            if let Some(win) = weak.upgrade() {
+                let prefs = auto::prefs_from_window(&win, &state.prefs_now());
+                rt.send(AppCommand::SavePrefs(Box::new(prefs)));
+                win.set_settings_dirty(false);
+                toast::show_toast(&weak, "Settings saved", toast::ToastKind::Success);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_discard_prefs(move || {
+            auto::push_prefs(&weak, &state.prefs_now());
+            if let Some(win) = weak.upgrade() {
+                win.set_settings_dirty(false);
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_api_consent_accepted(move || {
+            let mut prefs = state.prefs_now();
+            prefs.api_auto_opt_in = true;
+            prefs.rules.api_all_apps = true;
+            rt.send(AppCommand::SavePrefs(Box::new(prefs.clone())));
+            auto::push_prefs(&weak, &prefs);
         });
     }
     {
@@ -400,6 +608,16 @@ fn wire_callbacks(
                 base_url: base_url.to_string(),
                 api_key: api_key.to_string(),
                 model: model.to_string(),
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_fetch_models(move |provider_index, base_url, api_key| {
+            rt.send(AppCommand::FetchModels {
+                provider_index,
+                base_url: base_url.to_string(),
+                api_key: api_key.to_string(),
             });
         });
     }
@@ -539,6 +757,191 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         window.on_clear_all_cache(move || {
             rt.send(AppCommand::ClearAllCache);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_set_cache_marked(move |id, marked| {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_cache_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::SetCacheMarked {
+                id: i64::from(id),
+                marked,
+                page,
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_select_cache_page_marked(move |marked| {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_cache_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::SelectCachePageMarked { marked, page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_delete_marked_cache(move || {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_cache_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::DeleteMarkedCache { page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_refresh_history(move || {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::LoadHistoryPage { page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_prev_history_page(move || {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0)
+                .saturating_sub(1);
+            rt.send(AppCommand::LoadHistoryPage { page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_next_history_page(move || {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0)
+                .saturating_add(1);
+            rt.send(AppCommand::LoadHistoryPage { page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_delete_history_entry(move |id| {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::DeleteHistoryEntry { id, page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_set_history_marked(move |id, marked| {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::SetHistoryMarked { id, marked, page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_select_history_page_marked(move |marked| {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::SelectHistoryPageMarked { marked, page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_delete_marked_history(move || {
+            let page = weak_main
+                .upgrade()
+                .and_then(|w| usize::try_from(w.get_history_page()).ok())
+                .unwrap_or(0);
+            rt.send(AppCommand::DeleteMarkedHistory { page });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_clear_all_history(move || {
+            rt.send(AppCommand::ClearAllHistory);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_copy_history_text(move |text| {
+            rt.send(AppCommand::CopyHistoryText {
+                text: text.to_string(),
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_clean_storage_now(move || {
+            rt.send(AppCommand::CleanStorageNow);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_setup_download_recommended(move || {
+            rt.send(AppCommand::DownloadRecommended);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_setup_try_fix(move |text| {
+            rt.send(AppCommand::TrySetupFix {
+                text: text.to_string(),
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_setup_finish(move || {
+            if let Some(win) = weak_main.upgrade() {
+                let prefs = auto::prefs_from_window(&win, &state.prefs_now());
+                let autostart = win.get_run_on_startup();
+                rt.send(AppCommand::FinishSetup {
+                    autostart,
+                    prefs: Box::new(prefs),
+                });
+            }
+        });
+    }
+    {
+        let weak_main = window.as_weak();
+        window.on_setup_skip(move || {
+            if let Some(win) = weak_main.upgrade() {
+                win.set_active_tab("models".into());
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_run_setup_again(move || {
+            if let Some(win) = weak_main.upgrade() {
+                win.set_active_tab("setup".into());
+                win.set_setup_is_update(false);
+                win.set_setup_step(1);
+                rt.send(AppCommand::LoadSetupPage);
+            }
         });
     }
     {

@@ -1,0 +1,26 @@
+import { Accent, Motion } from "../../theme.slint";
+
+// 5 tiny animated wave bars shown while typing.
+export component WaveBars inherits Rectangle {
+    in property <int> tick: 0;
+    in property <bool> reduced-motion: false;
+    in property <color> accent-a: Accent.a;
+    in property <color> accent-b: Accent.b;
+
+    width: 36px;
+    height: 10px;
+    background: transparent;
+
+    for i in 5: Rectangle {
+        property <float> phase: (root.tick * 0.6 + i * 0.9);
+        property <length> bar-h: root.reduced-motion ? 5px : 3px + 5px * abs(sin(phase * 1rad));
+        x: 3px + i * 6px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: bar-h;
+        border-radius: 1.5px;
+        background: root.accent-a.mix(root.accent-b, i / 4.0);
+        animate height { duration: 60ms; }
+    }
+}
+

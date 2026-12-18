@@ -21,7 +21,7 @@ pub struct LogGuard {
 ///
 /// Double-initialization errors are ignored so tests and repeated calls are safe.
 pub fn init_tracing(data_dir: &Path, to_stderr: bool) -> LogGuard {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,handcraft_core::autofix=debug"));
 
     let log_dir = data_dir.join("logs");
     let file_appender = RollingFileAppender::builder()

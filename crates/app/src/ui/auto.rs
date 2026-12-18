@@ -1,11 +1,17 @@
 //! Auto mode on the background runtime: the typing-pause poller and its commands.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use handcraft_core::assist::AssistService;
-use handcraft_core::autofix::DEFAULT_PAUSE;
-use handcraft_core::autofix::{AutoDeps, AutoFixController, AutoStatus, PauseDetector, PauseEvent};
+use handcraft_core::autofix::controller::VisualCue;
+use handcraft_core::autofix::pause::{self, SHORT_PAUSE};
+use handcraft_core::autofix::{
+    AutoDeps, AutoFixController, AutoStatus, PauseDetector, PauseEvent,
+    find_misspellings_with_caret,
+};
+use handcraft_core::bridge::ScreenRect;
 use handcraft_core::inference::{EngineStatus, RuntimeParams};
 use handcraft_core::prefs::Prefs;
 use handcraft_core::sound::Cue;
@@ -13,8 +19,14 @@ use slint::Weak;
 
 use crate::MainWindow;
 use crate::bootstrap::state::AppState;
-use crate::ui::pill;
 use crate::ui::toast::{ToastKind, show_toast};
+use crate::ui::{pill, underline};
+
+static SLOW_UNDERLINE_APPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn slow_underline_apps() -> &'static Mutex<HashSet<String>> {
+    SLOW_UNDERLINE_APPS.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 /// How often the poller looks at the idle time while auto mode is on.
 const POLL_ACTIVE: Duration = Duration::from_millis(250);
@@ -31,7 +43,17 @@ fn needs_setup(state: &AppState) -> bool {
 pub fn publish_prefs(state: &AppState) {
     let prefs = state.prefs_now();
     let readiness = state.readiness();
-    pill::post_prefs(prefs, readiness.is_cloud(), !readiness.is_ready());
+    let provider_name = match &readiness {
+        handcraft_core::engine_config::Readiness::Api { provider } => (*provider).to_string(),
+        _ => String::new(),
+    };
+    underline::post_prefs(&prefs);
+    pill::post_prefs(
+        prefs,
+        readiness.is_cloud(),
+        !readiness.is_ready(),
+        provider_name,
+    );
 }
 
 /// Builds the controller and starts the typing-pause poller. Runs inside the tokio runtime.
@@ -42,7 +64,9 @@ pub fn start(state: Arc<AppState>) {
     let st_prefs = Arc::clone(&state);
     let st_loaded = Arc::clone(&state);
     let st_warm = Arc::clone(&state);
+    let st_model = Arc::clone(&state);
     let assist: Arc<dyn AssistService> = state.assist.clone();
+    let state_for_status = Arc::clone(&state);
     let deps = AutoDeps {
         bridge: Arc::clone(&state.bridge),
         assist,
@@ -55,12 +79,47 @@ pub fn start(state: Arc<AppState>) {
             let st = Arc::clone(&st_warm);
             handle.spawn(async move { warm_local_model(&st).await });
         }),
-        status: Arc::new(|status: AutoStatus, anchor| pill::post_status(status, anchor)),
+        status: Arc::new(move |status: AutoStatus, anchor| {
+            if matches!(status, AutoStatus::Fixed { .. }) {
+                state_for_status.record_storage_write_and_maybe_clean();
+                underline::post_hide();
+                let state_refresh = Arc::clone(&state_for_status);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    refresh_underlines(state_refresh).await;
+                });
+            }
+            if !matches!(status, AutoStatus::Checking | AutoStatus::WakingUp) {
+                underline::post_indicator(None, "none", 0.0);
+            }
+            pill::post_status(status, anchor);
+        }),
+        visual: Some(Arc::new(|cue| match cue {
+            VisualCue::Preview { anchor, rects } => {
+                let typed = rects
+                    .into_iter()
+                    .map(|(r, is_spell)| (r, if is_spell { "spell" } else { "grammar" }))
+                    .collect();
+                underline::post_typed_underlines(anchor, typed);
+            }
+            VisualCue::FlashGreen { anchor, rects } => {
+                underline::post_green_flash(anchor, rects);
+            }
+        })),
+        history: Some(Arc::clone(&state.history)),
+        model_id: Some(Arc::new(move || st_model.current_model_id())),
     };
     let controller = AutoFixController::new(deps);
     // Intentionally ignore: a second start keeps the first controller.
     let _ = state.auto.set(Arc::clone(&controller));
     publish_prefs(&state);
+
+    let st_clean = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = st_clean.run_storage_cleanup() {
+            tracing::warn!(error = %err, "startup storage cleanup failed");
+        }
+    });
 
     tokio::spawn(async move {
         poll_typing(state, controller).await;
@@ -83,16 +142,13 @@ async fn warm_local_model(state: &AppState) {
 async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
     let mut detector = PauseDetector::default();
     let mut typing = false;
+    let mut autooff_shown = false;
+    let mut cached_focus_rect: Option<ScreenRect> = None;
+    let mut last_focus_probe = Instant::now() - Duration::from_secs(10);
     loop {
-        let enabled = state.prefs_now().auto_enabled;
+        let prefs = state.prefs_now();
+        let enabled = prefs.auto_enabled;
         tokio::time::sleep(if enabled { POLL_ACTIVE } else { POLL_OFF }).await;
-        if !enabled {
-            if typing {
-                typing = false;
-                pill::post_typing(false);
-            }
-            continue;
-        }
         if state.input_is_ours() {
             continue;
         }
@@ -101,21 +157,78 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
             tokio::time::sleep(Duration::from_secs(30)).await;
             continue;
         };
-        match detector.observe(Duration::from_millis(idle), DEFAULT_PAUSE) {
+        if !enabled {
+            if typing {
+                typing = false;
+                pill::post_typing(false);
+                underline::post_indicator(None, "none", 0.0);
+            }
+            if idle < SHORT_PAUSE.as_millis() as u64 && !autooff_shown {
+                autooff_shown = true;
+                let bridge = Arc::clone(&state.bridge);
+                let rules = prefs.rules.clone();
+                if let Ok(Ok(snap)) =
+                    tokio::task::spawn_blocking(move || bridge.snapshot_field()).await
+                    && !snap.read_only
+                    && rules.check(&snap.process_name, false).is_ok()
+                {
+                    pill::post_auto_off();
+                }
+            } else if idle >= 4_000 {
+                autooff_shown = false;
+            }
+            continue;
+        }
+        autooff_shown = false;
+        let long_pause = Duration::from_millis(u64::from(prefs.auto_pause_ms.clamp(1_500, 10_000)));
+        let idle_dur = Duration::from_millis(idle);
+        match detector.observe(idle_dur, long_pause) {
             PauseEvent::Active => {
                 controller.on_activity();
+                underline::post_hide();
+                if last_focus_probe.elapsed() >= Duration::from_millis(500) {
+                    last_focus_probe = Instant::now();
+                    let bridge = Arc::clone(&state.bridge);
+                    if let Ok(rect) = tokio::task::spawn_blocking(move || bridge.focus_rect()).await
+                    {
+                        cached_focus_rect = rect;
+                    }
+                }
+                if prefs.typing_anim_enabled {
+                    underline::post_indicator(cached_focus_rect, "typing", 0.0);
+                }
                 if !typing {
                     typing = true;
                     pill::post_typing(true);
                 }
             }
+            PauseEvent::ShortPause => {
+                typing = false;
+                pill::post_typing(false);
+                let prog = pause::progress(idle_dur, long_pause);
+                pill::post_countdown(prog);
+                underline::post_indicator(cached_focus_rect, "loading", prog);
+                let s = Arc::clone(&state);
+                tokio::spawn(async move { refresh_underlines(s).await });
+            }
+            PauseEvent::Prepare => {
+                let c = Arc::clone(&controller);
+                tokio::spawn(async move { c.prepare().await });
+            }
             PauseEvent::Paused => {
                 typing = false;
                 pill::post_typing(false);
+                underline::post_indicator(cached_focus_rect, "loading", 1.0);
                 let c = Arc::clone(&controller);
                 tokio::spawn(async move { c.on_pause().await });
             }
-            PauseEvent::Quiet => {}
+            PauseEvent::Quiet => {
+                if detector.is_pending() && idle_dur >= SHORT_PAUSE && idle_dur < long_pause {
+                    let prog = pause::progress(idle_dur, long_pause);
+                    pill::post_countdown(prog);
+                    underline::post_indicator(cached_focus_rect, "loading", prog);
+                }
+            }
         }
     }
 }
@@ -129,6 +242,26 @@ pub async fn handle_undo(state: Arc<AppState>) {
     if auto.undo_last().await {
         pill::post_cue(Cue::Undo, false);
     }
+}
+
+/// Restores the original text of the last fix (Ctrl+Alt+O or the Original chip).
+pub async fn handle_restore_original(state: Arc<AppState>) {
+    let Some(auto) = state.auto.get() else {
+        return;
+    };
+    state.ignore_input_for(OWN_INPUT_WINDOW_MS);
+    if auto.restore_original().await {
+        pill::post_cue(Cue::Undo, false);
+    }
+}
+
+/// Re-applies the last fix after restoring the original text.
+pub async fn handle_reapply_last(state: Arc<AppState>) {
+    let Some(auto) = state.auto.get() else {
+        return;
+    };
+    state.ignore_input_for(OWN_INPUT_WINDOW_MS);
+    auto.reapply_last().await;
 }
 
 /// Accepts the suggestion waiting in the pill.
@@ -189,6 +322,55 @@ pub async fn handle_save_prefs(state: Arc<AppState>, prefs: Prefs) {
     publish_prefs(&state);
 }
 
+/// Runs storage cleanup on demand and pushes updated usage to Settings.
+pub async fn handle_clean_storage_now(state: Arc<AppState>, main: Weak<MainWindow>) {
+    let st = Arc::clone(&state);
+    let res = tokio::task::spawn_blocking(move || st.run_storage_cleanup()).await;
+    match res {
+        Ok(Ok(report)) => {
+            push_storage_status(&state, &main);
+            let mb = report.deleted_bytes as f64 / (1024.0 * 1024.0);
+            show_toast(
+                &main,
+                format!("Cleaned {} items ({mb:.1} MB)", report.deleted_rows),
+                ToastKind::Success,
+            );
+        }
+        Ok(Err(err)) => show_toast(&main, err.to_string(), ToastKind::Error),
+        Err(err) => tracing::error!(error = %err, "clean storage task panicked"),
+    }
+}
+
+/// Pushes live storage usage and over-limit warning to Settings.
+pub fn push_storage_status(state: &AppState, weak: &Weak<MainWindow>) {
+    let prefs = state.prefs_now();
+    let (cache_b, hist_b) =
+        handcraft_core::storage_cleaner::logical_storage_bytes(&state.db).unwrap_or((0, 0));
+    let limit_mb = prefs.storage_limit_mb.clamp(20, 50);
+    let limit_bytes = u64::from(limit_mb) * 1024 * 1024;
+    let over_limit = prefs.clean_only_marked && cache_b.saturating_add(hist_b) > limit_bytes;
+    let cache_mb = cache_b as f64 / (1024.0 * 1024.0);
+    let hist_mb = hist_b as f64 / (1024.0 * 1024.0);
+    let text = format!("Cache {cache_mb:.1} MB · History {hist_mb:.1} MB · Limit {limit_mb} MB");
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak.upgrade() {
+            win.set_storage_usage_text(text.into());
+            win.set_storage_over_limit_warning(over_limit);
+        }
+    });
+}
+
+/// Enables auto mode from the pill's "Auto ○" chip and persists the preference.
+pub async fn handle_enable_auto_mode(state: Arc<AppState>, main: Weak<MainWindow>) {
+    let mut prefs = state.prefs_now();
+    prefs.auto_enabled = true;
+    state.set_prefs(prefs.clone());
+    publish_prefs(&state);
+    push_prefs(&main, &prefs);
+    pill::post_info("Auto mode on".to_string());
+}
+
 /// Shows the setup card's recommendation.
 pub async fn handle_prepare_setup(state: Arc<AppState>) {
     if let Some((_, label)) = crate::ui::models::recommended_model(&state).await {
@@ -202,6 +384,12 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
         pill::post_setup_busy(false, String::new());
         return;
     };
+    let weak_start = main.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak_start.upgrade() {
+            win.set_setup_downloading(true);
+        }
+    });
     pill::post_setup_busy(true, format!("Downloading {label}. You can keep working."));
     crate::ui::models::handle_download_model(Arc::clone(&state), main.clone(), id.clone()).await;
     crate::ui::models::handle_use_model(Arc::clone(&state), main.clone(), id, true).await;
@@ -210,6 +398,14 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     }
     publish_prefs(&state);
     pill::post_setup_busy(false, String::new());
+    let ready = state.readiness().is_ready();
+    let weak_end = main.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak_end.upgrade() {
+            win.set_setup_downloading(false);
+            win.set_setup_engine_ready(ready);
+        }
+    });
     if needs_setup(&state) {
         show_toast(&main, "The model is not ready yet.", ToastKind::Error);
     }
@@ -223,14 +419,34 @@ pub fn push_prefs(weak: &Weak<MainWindow>, prefs: &Prefs) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak.upgrade() {
             win.set_auto_enabled(prefs.auto_enabled);
+            win.set_auto_pause_sec(prefs.auto_pause_ms as f32 / 1000.0);
+            win.set_underline_spelling(prefs.underline_spelling);
+            win.set_typing_anim_enabled(prefs.typing_anim_enabled);
+            win.set_typing_style(i32::from(prefs.typing_style));
+            win.set_typing_opacity(f32::from(prefs.typing_opacity));
+            win.set_loading_style(i32::from(prefs.loading_style));
+            win.set_loading_opacity(f32::from(prefs.loading_opacity));
+            win.set_preview_changes(prefs.preview_changes);
+            win.set_preview_ms(f32::from(prefs.preview_ms));
             win.set_api_auto_opt_in(prefs.api_auto_opt_in);
             win.set_api_all_apps(prefs.rules.api_all_apps);
             win.set_api_allowed_apps(prefs.rules.api_allowed.join(", ").into());
             win.set_blocked_apps(prefs.rules.blocked.join(", ").into());
             win.set_pill_hidden(prefs.pill_hidden);
             win.set_sound_enabled(prefs.sound_enabled);
+            win.set_ui_sounds(prefs.ui_sounds);
+            win.set_hover_sounds(prefs.hover_sounds);
             win.set_sound_volume(f32::from(prefs.sound_volume));
             win.set_accent_index(pill::index_of_accent(prefs.accent));
+            win.set_storage_auto_clean(prefs.storage_auto_clean);
+            win.set_storage_limit_mb(f32::from(prefs.storage_limit_mb.clamp(20, 50)));
+            win.set_clean_mode_index(if prefs.clean_only_marked { 1 } else { 0 });
+            win.set_history_max_days_index(match prefs.history_max_days {
+                7 => 1,
+                30 => 2,
+                90 => 3,
+                _ => 0,
+            });
         }
     });
 }
@@ -240,13 +456,98 @@ pub fn prefs_from_window(win: &MainWindow, current: &Prefs) -> Prefs {
     use handcraft_core::autofix::AppRules;
     let mut p = current.clone();
     p.auto_enabled = win.get_auto_enabled();
+    p.auto_pause_ms = (win.get_auto_pause_sec() * 1000.0)
+        .round()
+        .clamp(1_500.0, 10_000.0) as u32;
+    p.underline_spelling = win.get_underline_spelling();
+    p.typing_anim_enabled = win.get_typing_anim_enabled();
+    p.typing_style = win.get_typing_style().clamp(0, 11) as u8;
+    p.typing_opacity = win.get_typing_opacity().clamp(10.0, 100.0).round() as u8;
+    p.loading_style = win.get_loading_style().clamp(0, 11) as u8;
+    p.loading_opacity = win.get_loading_opacity().clamp(30.0, 100.0).round() as u8;
+    p.preview_changes = win.get_preview_changes();
+    p.preview_ms = win.get_preview_ms().clamp(0.0, 1500.0).round() as u16;
     p.api_auto_opt_in = win.get_api_auto_opt_in();
     p.rules.api_all_apps = win.get_api_all_apps();
     p.rules.api_allowed = AppRules::parse_list(win.get_api_allowed_apps().as_str());
     p.rules.blocked = AppRules::parse_list(win.get_blocked_apps().as_str());
     p.pill_hidden = win.get_pill_hidden();
     p.sound_enabled = win.get_sound_enabled();
+    p.ui_sounds = win.get_ui_sounds();
+    p.hover_sounds = win.get_hover_sounds();
     p.sound_volume = win.get_sound_volume().clamp(0.0, 100.0).round() as u8;
     p.accent = pill::accent_from_index(win.get_accent_index());
+    p.storage_auto_clean = win.get_storage_auto_clean();
+    p.storage_limit_mb = win.get_storage_limit_mb().round().clamp(20.0, 50.0) as u8;
+    p.clean_only_marked = win.get_clean_mode_index() == 1;
+    p.history_max_days = match win.get_history_max_days_index() {
+        1 => 7,
+        2 => 30,
+        3 => 90,
+        _ => 0,
+    };
     p
+}
+
+async fn refresh_underlines(state: Arc<AppState>) {
+    let prefs = state.prefs_now();
+    if !prefs.auto_enabled || !prefs.underline_spelling {
+        underline::post_hide();
+        return;
+    }
+    let Some(words) = state.assist.word_lookup() else {
+        return;
+    };
+    let started = Instant::now();
+    let bridge = Arc::clone(&state.bridge);
+    let Ok(Ok(snapshot)) = tokio::task::spawn_blocking(move || bridge.snapshot_field()).await
+    else {
+        underline::post_hide();
+        return;
+    };
+    if snapshot.read_only
+        || snapshot.process_name.is_empty()
+        || prefs.rules.check(&snapshot.process_name, false).is_err()
+    {
+        underline::post_hide();
+        return;
+    }
+    if slow_underline_apps()
+        .lock()
+        .map(|g| g.contains(&snapshot.process_name))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let Some(anchor) = snapshot.anchor else {
+        underline::post_hide();
+        return;
+    };
+    let misses = find_misspellings_with_caret(
+        snapshot.paragraph.expose(),
+        snapshot.caret_utf16,
+        words.as_ref(),
+    );
+    if misses.is_empty() {
+        underline::post_hide();
+        return;
+    }
+    let ranges: Vec<(usize, usize)> = misses
+        .into_iter()
+        .map(|m| (m.start_utf16, m.end_utf16))
+        .collect();
+    let bridge = Arc::clone(&state.bridge);
+    let Ok(Ok(rects)) = tokio::task::spawn_blocking(move || bridge.word_rects(&ranges)).await
+    else {
+        underline::post_hide();
+        return;
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    tracing::debug!(ms, count = rects.len(), "underline: refreshed");
+    if ms >= 60
+        && let Ok(mut g) = slow_underline_apps().lock()
+    {
+        g.insert(snapshot.process_name);
+    }
+    underline::post_underlines(anchor, rects);
 }

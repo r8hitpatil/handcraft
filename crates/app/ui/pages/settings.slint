@@ -1,5 +1,8 @@
-import { CheckBox, ComboBox, LineEdit, Button, Slider, ScrollView } from "std-widgets.slint";
-import { Palette, Type, Space } from "../theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Palette, Accent, Type, Space, Motion } from "../theme.slint";
+import { NeonButton } from "../components/buttons.slint";
+import { GlassPanel, NeonToggle, NeonSlider, NeonComboBox, NeonInput } from "../components/glass.slint";
+import { FeedbackIndicator } from "../components/feedback/indicator.slint";
 
 export component SettingsPage inherits Rectangle {
     in-out property <bool> run-on-startup: false;
@@ -14,18 +17,43 @@ export component SettingsPage inherits Rectangle {
     in property <string> api-status-text: "Local model mode";
     in property <string> api-recommendation: "";
     in-out property <bool> auto-enabled: true;
+    in-out property <float> auto-pause-sec: 5.0;
+    in-out property <bool> underline-spelling: true;
+    in-out property <bool> typing-anim-enabled: true;
+    in-out property <int> typing-style: 0;
+    in-out property <float> typing-opacity: 70;
+    in-out property <int> loading-style: 0;
+    in-out property <float> loading-opacity: 100;
+    in-out property <bool> preview-changes: true;
+    in-out property <float> preview-ms: 400;
     in-out property <bool> api-auto-opt-in: false;
     in-out property <bool> api-all-apps: false;
     in-out property <string> api-allowed-apps: "";
     in-out property <string> blocked-apps: "";
     in-out property <bool> pill-hidden: false;
     in-out property <bool> sound-enabled: true;
+    in-out property <bool> ui-sounds: true;
+    in-out property <bool> hover-sounds: false;
     in-out property <float> sound-volume: 50;
     in-out property <int> accent-index: 0;
+    in-out property <bool> storage-auto-clean: true;
+    in-out property <float> storage-limit-mb: 30;
+    in-out property <int> clean-mode-index: 0;
+    in-out property <int> history-max-days-index: 0;
+    in property <string> storage-usage-text: "Cache 0.0 MB · History 0.0 MB · Limit 30 MB";
+    in property <bool> storage-over-limit-warning: false;
+    in-out property <bool> dirty: false;
     callback prefs-changed();
+    callback save-clicked();
+    callback discard-clicked();
+    callback clean-storage-now();
+    callback run-setup-again();
     callback toggle-run-on-startup(bool);
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
+    callback fetch-models(int, string, string);
+    in property <[string]> api-models: [];
+    private property <bool> fetch-pending: false;
     callback disconnect-api();
     callback recommend-local-via-api();
 
@@ -43,45 +71,66 @@ export component SettingsPage inherits Rectangle {
         if (root.api-provider-index == 6) {
             return root.api-model;
         }
+        if (root.api-models.length > 0) {
+            return root.api-models[root.api-model-index];
+        }
         return root.provider-models(root.api-provider-index)[root.api-model-index];
     }
 
     background: transparent;
 
-    ScrollView {
+    Timer {
+        interval: 900ms;
+        running: root.fetch-pending;
+        triggered => {
+            root.fetch-pending = false;
+            root.fetch-models(root.api-provider-index, root.api-base-url, root.api-key);
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "s" || event.text == "S") && root.dirty) {
+                root.save-clicked();
+                return accept;
+            }
+            return reject;
+        }
+
     VerticalLayout {
+        ScrollView {
+            content-width: self.width;
+            vertical-stretch: 1;
+            VerticalLayout {
         padding: Space.s16;
         spacing: Space.s16;
         alignment: start;
 
         Text {
             text: "Settings";
-            font-family: Palette.font-ui;
+            font-family: Palette.font-display;
             font-size: Type.title;
-            font-weight: 600;
+            font-weight: 700;
+            letter-spacing: 0.3px;
             color: Palette.ink-1;
         }
 
         // Startup section
-        Rectangle {
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
-
+        GlassPanel {
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s8;
 
                 Text {
                     text: "General";
-                    font-family: Palette.font-ui;
+                    font-family: Palette.font-display;
                     font-size: Type.heading;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: Palette.ink-1;
                 }
 
-                CheckBox {
+                NeonToggle {
                     text: "Start with Windows (minimized to tray)";
                     checked <=> root.run-on-startup;
                     toggled => {
@@ -92,67 +141,67 @@ export component SettingsPage inherits Rectangle {
         }
 
         // Third-Party API Mode (Low RAM) section
-        Rectangle {
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
-
+        GlassPanel {
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s8;
 
                 Text {
                     text: "Third-Party API (Low RAM Mode)";
-                    font-family: Palette.font-ui;
+                    font-family: Palette.font-display;
                     font-size: Type.heading;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: Palette.ink-1;
                 }
 
                 Text {
                     text: root.api-status-text;
+                wrap: word-wrap;
                     font-family: Palette.font-ui;
                     font-size: Type.caption;
-                    color: root.api-connected ? Palette.signal : Palette.ink-2;
+                    color: root.api-connected ? Accent.a : Palette.ink-2;
                 }
 
                 HorizontalLayout {
                     spacing: Space.s8;
-                    ComboBox {
+                    NeonComboBox {
                         model: ["Gemini", "DeepSeek", "OpenAI", "Claude", "Nemotron", "Grok", "Custom (OpenRouter / etc.)"];
                         current-index <=> root.api-provider-index;
-                        selected => {
+                        selected(i) => {
                             root.api-model-index = 0;
+                            root.fetch-models(i, root.api-base-url, root.api-key);
                         }
                     }
-                    LineEdit {
+                    NeonInput {
                         placeholder-text: "Paste API key...";
                         input-type: password;
                         text <=> root.api-key;
+                        edited => { root.fetch-pending = true; }
                         horizontal-stretch: 1;
                     }
                 }
 
-                if root.api-provider-index == 6 : LineEdit {
+                if root.api-provider-index == 6 : NeonInput {
                     placeholder-text: "Base URL (e.g. https://openrouter.ai/api/v1 or https://freemodel.in/v1)";
                     text <=> root.api-base-url;
                 }
 
-                if root.api-provider-index != 6 : ComboBox {
-                    model: root.provider-models(root.api-provider-index);
+                if root.api-provider-index != 6 : NeonComboBox {
+                    model: root.api-models.length > 0 ? root.api-models : root.provider-models(root.api-provider-index);
                     current-index <=> root.api-model-index;
                 }
 
-                if root.api-provider-index == 6 : LineEdit {
+                if root.api-provider-index == 6 : NeonInput {
                     placeholder-text: "Model name (e.g. openai/gpt-4o-mini)";
                     text <=> root.api-model;
                 }
 
                 HorizontalLayout {
                     spacing: Space.s8;
-                    Button {
+                    NeonButton {
                         text: root.api-connected ? "Disconnect API" : "Connect API (Unload Local)";
+                        kind: "primary";
                         clicked => {
                             if (root.api-connected) {
                                 root.disconnect-api();
@@ -161,14 +210,16 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                     }
-                    Button {
+                    NeonButton {
                         text: "Test API Key";
+                        kind: "secondary";
                         clicked => {
                             root.test-api(root.api-provider-index, root.api-base-url, root.api-key, root.selected-model-name());
                         }
                     }
-                    Button {
+                    NeonButton {
                         text: "Recommend Local Model";
+                        kind: "secondary";
                         enabled: root.api-connected;
                         clicked => {
                             root.recommend-local-via-api();
@@ -187,35 +238,37 @@ export component SettingsPage inherits Rectangle {
         }
 
         // Auto mode section
-        Rectangle {
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
-
+        GlassPanel {
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s8;
 
                 Text {
                     text: "Auto mode";
-                    font-family: Palette.font-ui;
+                    font-family: Palette.font-display;
                     font-size: Type.heading;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: Palette.ink-1;
                 }
 
-                CheckBox {
+                NeonToggle {
                     text: "Fix the sentence I just wrote, quietly, when I pause";
                     checked <=> root.auto-enabled;
-                    toggled => { root.prefs-changed(); }
+                    toggled => { root.dirty = true; }
                 }
 
-                CheckBox {
+                NeonToggle {
+                    text: "Underline spelling mistakes";
+                    checked <=> root.underline-spelling;
+                    toggled => { root.dirty = true; }
+                }
+
+                NeonToggle {
                     text: "Let auto mode send sentences to my API provider";
                     enabled: root.api-connected;
                     checked <=> root.api-auto-opt-in;
-                    toggled => { root.prefs-changed(); }
+                    toggled => { root.dirty = true; }
                 }
 
                 Text {
@@ -226,11 +279,11 @@ export component SettingsPage inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                CheckBox {
+                NeonToggle {
                     text: "Allow the API in every app";
                     enabled: root.api-connected && root.api-auto-opt-in;
                     checked <=> root.api-all-apps;
-                    toggled => { root.prefs-changed(); }
+                    toggled => { root.dirty = true; }
                 }
 
                 Text {
@@ -239,11 +292,11 @@ export component SettingsPage inherits Rectangle {
                     font-size: Type.caption;
                     color: Palette.ink-2;
                 }
-                LineEdit {
+                NeonInput {
                     enabled: root.api-connected && root.api-auto-opt-in && !root.api-all-apps;
                     placeholder-text: "winword.exe, notepad.exe";
                     text <=> root.api-allowed-apps;
-                    edited => { root.prefs-changed(); }
+                    edited => { root.dirty = true; }
                 }
 
                 Text {
@@ -252,10 +305,10 @@ export component SettingsPage inherits Rectangle {
                     font-size: Type.caption;
                     color: Palette.ink-2;
                 }
-                LineEdit {
+                NeonInput {
                     placeholder-text: "code.exe";
                     text <=> root.blocked-apps;
-                    edited => { root.prefs-changed(); }
+                    edited => { root.dirty = true; }
                 }
 
                 Text {
@@ -268,35 +321,209 @@ export component SettingsPage inherits Rectangle {
             }
         }
 
-        // Look and sound section
-        Rectangle {
-            background: Palette.stone-800;
-            border-radius: Palette.r-md;
-            border-width: 1px;
-            border-color: Palette.stone-700;
-
+        // Feedback section
+        GlassPanel {
+            vertical-stretch: 0;
             VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s8;
 
                 Text {
-                    text: "Pill and sound";
-                    font-family: Palette.font-ui;
+                    text: "Feedback";
+                    font-family: Palette.font-display;
                     font-size: Type.heading;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: Palette.ink-1;
                 }
 
-                CheckBox {
-                    text: "Hide the pill completely (Ctrl+Alt+H brings it back)";
-                    checked <=> root.pill-hidden;
-                    toggled => { root.prefs-changed(); }
+                NeonToggle {
+                    text: "Show typing animation";
+                    checked <=> root.typing-anim-enabled;
+                    toggled => { root.dirty = true; }
                 }
 
-                CheckBox {
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Typing animation";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Plasma wave", "Neon spectrum", "Holo scanline", "Particle stream", "DNA helix", "Glitch bars", "Energy ribbon", "Pulse grid", "Nebula wave", "Cyber sparks"];
+                        current-index <=> root.typing-style;
+                        selected(v) => { root.dirty = true; }
+                    }
+                    Rectangle {
+                        width: 120px;
+                        height: 28px;
+                        border-radius: Palette.r-sm;
+                        background: Palette.stone-900;
+                        FeedbackIndicator {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            mode: "typing";
+                            typing-style: root.typing-style;
+                            typing-opacity: root.typing-opacity / 100.0;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Typing animation opacity: " + Math.round(root.typing-opacity) + "%";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 10;
+                        maximum: 100;
+                        value <=> root.typing-opacity;
+                        changed(v) => { root.dirty = true; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Loading animation";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Reactor core", "Quantum orbit", "Hyper-sweep bar", "Holo scanner", "Neon heartbeat", "Aurora flow", "Hex charge", "Warp tunnel", "Prism vortex", "Starlight ring"];
+                        current-index <=> root.loading-style;
+                        selected(v) => { root.dirty = true; }
+                    }
+                    Rectangle {
+                        width: 120px;
+                        height: 28px;
+                        border-radius: Palette.r-sm;
+                        background: Palette.stone-900;
+                        FeedbackIndicator {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            mode: "loading";
+                            preview-loop: true;
+                            loading-style: root.loading-style;
+                            loading-opacity: root.loading-opacity / 100.0;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Loading animation opacity: " + Math.round(root.loading-opacity) + "%";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 30;
+                        maximum: 100;
+                        value <=> root.loading-opacity;
+                        changed(v) => { root.dirty = true; }
+                    }
+                }
+
+                NeonToggle {
+                    text: "Show what will change before fixing";
+                    checked <=> root.preview-changes;
+                    toggled => { root.dirty = true; }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Preview time: " + Math.round(root.preview-ms) + " ms";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 1500;
+                        step: 100;
+                        value <=> root.preview-ms;
+                        changed(v) => { root.dirty = true; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Fix after I stop typing for: " + (Math.round(root.auto-pause-sec * 2) / 2) + " s";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 1.5;
+                        maximum: 10.0;
+                        step: 0.5;
+                        value <=> root.auto-pause-sec;
+                        changed(v) => { root.dirty = true; }
+                    }
+                }
+            }
+        }
+
+        // Sound section
+        GlassPanel {
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding: Space.s16;
+                spacing: Space.s8;
+
+                Text {
+                    text: "Sound";
+                    font-family: Palette.font-display;
+                    font-size: Type.heading;
+                    font-weight: 700;
+                    color: Palette.ink-1;
+                }
+
+                NeonToggle {
+                    text: "Hide the pill when nothing is happening (Ctrl+Alt+H)";
+                    checked <=> root.pill-hidden;
+                    toggled => { root.dirty = true; }
+                }
+
+                NeonToggle {
                     text: "Play soft sounds";
                     checked <=> root.sound-enabled;
-                    toggled => { root.prefs-changed(); }
+                    toggled => { root.dirty = true; }
+                }
+
+                NeonToggle {
+                    text: "UI click sounds";
+                    enabled: root.sound-enabled;
+                    checked <=> root.ui-sounds;
+                    toggled => { root.dirty = true; }
+                }
+
+                NeonToggle {
+                    text: "Hover sounds";
+                    enabled: root.sound-enabled && root.ui-sounds;
+                    checked <=> root.hover-sounds;
+                    toggled => { root.dirty = true; }
                 }
 
                 HorizontalLayout {
@@ -308,12 +535,12 @@ export component SettingsPage inherits Rectangle {
                         color: Palette.ink-2;
                         vertical-alignment: center;
                     }
-                    Slider {
+                    NeonSlider {
+                        horizontal-stretch: 1;
                         minimum: 0;
                         maximum: 100;
-                        enabled: root.sound-enabled;
                         value <=> root.sound-volume;
-                        released(v) => { root.prefs-changed(); }
+                        changed(v) => { root.dirty = true; }
                     }
                 }
 
@@ -326,10 +553,11 @@ export component SettingsPage inherits Rectangle {
                         color: Palette.ink-2;
                         vertical-alignment: center;
                     }
-                    ComboBox {
-                        model: ["Lavender and mint", "Dusk", "Sage"];
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Cyber", "Synthwave", "Matrix", "Solar", "Lavender and mint", "Dusk", "Sage"];
                         current-index <=> root.accent-index;
-                        selected(v) => { root.prefs-changed(); }
+                        selected(v) => { root.dirty = true; }
                     }
                 }
 
@@ -343,8 +571,118 @@ export component SettingsPage inherits Rectangle {
             }
         }
 
+        // Storage section
+        GlassPanel {
+            vertical-stretch: 0;
+
+            VerticalLayout {
+                padding: Space.s16;
+                spacing: Space.s8;
+
+                Text {
+                    text: "Storage";
+                    font-family: Palette.font-display;
+                    font-size: Type.heading;
+                    font-weight: 700;
+                    color: Palette.ink-1;
+                }
+
+                NeonToggle {
+                    text: "Auto-delete when storage is over the limit";
+                    checked <=> root.storage-auto-clean;
+                    toggled => { root.dirty = true; root.prefs-changed(); }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s12;
+                    Text {
+                        text: "Storage limit: " + Math.round(root.storage-limit-mb) + " MB";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        color: Palette.ink-1;
+                        vertical-alignment: center;
+                        min-width: 150px;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 20;
+                        maximum: 50;
+                        step: 5;
+                        value <=> root.storage-limit-mb;
+                        changed(v) => { root.dirty = true; root.prefs-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s12;
+                    Text {
+                        text: "When over the limit, delete";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        color: Palette.ink-1;
+                        vertical-alignment: center;
+                        min-width: 180px;
+                    }
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Marked items first, then oldest", "Only marked items"];
+                        current-index <=> root.clean-mode-index;
+                        selected => { root.dirty = true; root.prefs-changed(); }
+                    }
+                }
+
+                if root.storage-over-limit-warning: Text {
+                    text: "Over limit: mark items to delete or raise the limit";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.warn;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s12;
+                    Text {
+                        text: "Delete history older than";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        color: Palette.ink-1;
+                        vertical-alignment: center;
+                        min-width: 180px;
+                    }
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        model: ["Never", "7 days", "30 days", "90 days"];
+                        current-index <=> root.history-max-days-index;
+                        selected => { root.dirty = true; root.prefs-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s12;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.storage-usage-text;
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+
+                    NeonButton {
+                        text: "Clean up now";
+                        kind: "secondary";
+                        clicked => {
+                            root.clean-storage-now();
+                        }
+                    }
+                }
+            }
+        }
+
         // Hotkey section
-        Rectangle {
+        GlassPanel {
+            vertical-stretch: 0;
             background: Palette.stone-800;
             border-radius: Palette.r-md;
             border-width: 1px;
@@ -396,7 +734,8 @@ export component SettingsPage inherits Rectangle {
         }
 
         // About section
-        Rectangle {
+        GlassPanel {
+            vertical-stretch: 0;
             background: Palette.stone-800;
             border-radius: Palette.r-md;
             border-width: 1px;
@@ -427,6 +766,64 @@ export component SettingsPage inherits Rectangle {
                     font-size: Type.caption;
                     color: Palette.ink-2;
                     wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    NeonButton {
+                        text: "Run setup again";
+                        kind: "secondary";
+                        clicked => {
+                            root.run-setup-again();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+
+        // Floating Glass Save bar
+        GlassPanel {
+            height: 56px;
+            active-glow: root.dirty;
+            corner-radius: Palette.r-md;
+
+            HorizontalLayout {
+                padding-left: Space.s16;
+                padding-right: Space.s16;
+                spacing: Space.s12;
+                alignment: space-between;
+
+                Text {
+                    text: root.dirty ? "Unsaved changes" : "All changes saved ✓";
+                    font-family: Palette.font-ui;
+                    font-size: Type.body;
+                    color: root.dirty ? Accent.a : Palette.ink-2;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    alignment: end;
+
+                    NeonButton {
+                        text: "Discard";
+                        kind: "secondary";
+                        enabled: root.dirty;
+                        clicked => {
+                            root.discard-clicked();
+                        }
+                    }
+
+                    NeonButton {
+                        text: "Save";
+                        kind: "primary";
+                        enabled: root.dirty;
+                        clicked => {
+                            root.save-clicked();
+                        }
+                    }
                 }
             }
         }

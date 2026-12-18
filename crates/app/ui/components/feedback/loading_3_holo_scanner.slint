@@ -1,0 +1,46 @@
+// Loading Style 3: Holo scanner — holographic strip with sweeping scan beam and grid lines.
+export component HoloScanner inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 100px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <float> scan: 0.5 + 0.5 * sin((root.t * 3.5) * 1rad);
+
+    // Layer 1: Translucent holo panel
+    Rectangle {
+        x: 4px;
+        y: 3px;
+        width: 92px;
+        height: 16px;
+        border-radius: 4px;
+        background: root.accent.with-alpha(0.10 + 0.08 * root.progress);
+        border-width: 1px;
+        border-color: root.accent.with-alpha(0.35);
+        clip: true;
+
+        // Layer 3: Grid ticks
+        for col in 8: Rectangle {
+            x: 8px + col * 11px;
+            y: 2px;
+            width: 1px;
+            height: 12px;
+            background: root.accent.with-alpha(0.16);
+        }
+
+        // Layer 2: Bright scan beam
+        Rectangle {
+            x: 0px;
+            y: 2px + scan * 10px;
+            width: 92px;
+            height: 2.5px;
+            background: @linear-gradient(90deg, transparent 0%, #F2F0FF 50%, transparent 100%);
+        }
+    }
+}
+

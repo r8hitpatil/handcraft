@@ -7,6 +7,9 @@ use thiserror::Error;
 /// Longest sentence auto mode will send to the engine.
 pub const MAX_AUTO_SENTENCE_CHARS: usize = 400;
 
+/// Longest whole-field text auto mode will send to the engine.
+pub const MAX_AUTO_TEXT_CHARS: usize = 4_000;
+
 /// The sentence found around the caret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SentenceSpan {
@@ -233,9 +236,103 @@ pub fn slice_utf16(text: &str, start: usize, end: usize) -> Option<String> {
     (off == end && started).then_some(out)
 }
 
+/// Returns the trimmed whole text of the field (without a MidWord refusal).
+pub fn whole_text_span(text: &str, _caret_utf16: usize) -> Result<SentenceSpan, SentenceError> {
+    let trimmed_start = text.trim_start();
+    let leading_bytes = text.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    if trimmed.is_empty() {
+        return Err(SentenceError::Empty);
+    }
+    if trimmed.chars().count() > MAX_AUTO_TEXT_CHARS {
+        return Err(SentenceError::TooLong);
+    }
+    let start_utf16 = text[..leading_bytes].encode_utf16().count();
+    let end_utf16 = start_utf16 + trimmed.encode_utf16().count();
+    Ok(SentenceSpan {
+        start_utf16,
+        end_utf16,
+        text: trimmed.to_string(),
+    })
+}
+
+/// Returns `(prefix_len_utf16, original_mid, fixed_mid)` where only the middle differs,
+/// backed off to whitespace boundaries so words are never split.
+pub fn diff_middle(original: &str, fixed: &str) -> (usize, String, String) {
+    if original == fixed {
+        return (
+            original.encode_utf16().count(),
+            String::new(),
+            String::new(),
+        );
+    }
+
+    let mut prefix_bytes = 0usize;
+    for (oc, fc) in original.chars().zip(fixed.chars()) {
+        if oc != fc {
+            break;
+        }
+        prefix_bytes += oc.len_utf8();
+    }
+
+    let orig_rest = &original[prefix_bytes..];
+    let fixed_rest = &fixed[prefix_bytes..];
+    let mut suffix_bytes = 0usize;
+    for (oc, fc) in orig_rest.chars().rev().zip(fixed_rest.chars().rev()) {
+        if oc != fc {
+            break;
+        }
+        suffix_bytes += oc.len_utf8();
+    }
+
+    // Back off prefix to the nearest whitespace so a word is never split.
+    while prefix_bytes > 0 {
+        let Some(prev) = original[..prefix_bytes].chars().next_back() else {
+            break;
+        };
+        let next_orig = original[prefix_bytes..].chars().next();
+        let next_fixed = fixed[prefix_bytes..].chars().next();
+        let at_word_boundary = prev.is_whitespace()
+            || (next_orig.is_some_and(char::is_whitespace)
+                && next_fixed.is_some_and(char::is_whitespace));
+        if at_word_boundary {
+            break;
+        }
+        prefix_bytes -= prev.len_utf8();
+    }
+
+    let mut orig_end = original.len() - suffix_bytes;
+    let mut fixed_end = fixed.len() - suffix_bytes;
+    // Ensure suffix doesn't overlap prefix_bytes and doesn't split a word at the right edge.
+    while orig_end < original.len() && fixed_end < fixed.len() {
+        let prev_orig = original[prefix_bytes..orig_end].chars().next_back();
+        let prev_fixed = fixed[prefix_bytes..fixed_end].chars().next_back();
+        let next_char = original[orig_end..].chars().next();
+        let at_word_boundary = next_char.is_some_and(char::is_whitespace)
+            || (prev_orig.is_none_or(char::is_whitespace)
+                && prev_fixed.is_none_or(char::is_whitespace));
+        if at_word_boundary {
+            break;
+        }
+        if let Some(c) = next_char {
+            orig_end += c.len_utf8();
+            fixed_end += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let prefix_len_utf16 = original[..prefix_bytes].encode_utf16().count();
+    (
+        prefix_len_utf16,
+        original[prefix_bytes..orig_end].to_string(),
+        fixed[prefix_bytes..fixed_end].to_string(),
+    )
+}
+
 #[cfg(test)]
 mod slice_tests {
-    use super::slice_utf16;
+    use super::{MAX_AUTO_TEXT_CHARS, SentenceError, diff_middle, slice_utf16, whole_text_span};
 
     #[test]
     fn slices_by_utf16_offsets() {
@@ -244,5 +341,51 @@ mod slice_tests {
         assert_eq!(slice_utf16("abc", 3, 3).as_deref(), Some(""));
         assert_eq!(slice_utf16("ab😀", 3, 4), None);
         assert_eq!(slice_utf16("abc", 2, 9), None);
+    }
+
+    #[test]
+    fn whole_text_span_allows_mid_word_and_caps_at_4000() {
+        let s = whole_text_span("  hello wrld", 12).expect("span");
+        assert_eq!(s.start_utf16, 2);
+        assert_eq!(s.end_utf16, 12);
+        assert_eq!(s.text, "hello wrld");
+
+        assert_eq!(whole_text_span("   \n ", 0), Err(SentenceError::Empty));
+        let too_long = "a".repeat(MAX_AUTO_TEXT_CHARS + 1);
+        assert_eq!(whole_text_span(&too_long, 0), Err(SentenceError::TooLong));
+    }
+
+    #[test]
+    fn diff_middle_handles_all_positions_emoji_and_crlf() {
+        // No change
+        assert_eq!(
+            diff_middle("hello world", "hello world"),
+            (11, String::new(), String::new())
+        );
+        // Change at start
+        assert_eq!(
+            diff_middle("teh cat sat", "the cat sat"),
+            (0, "teh".to_string(), "the".to_string())
+        );
+        // Change at end
+        assert_eq!(
+            diff_middle("the cat st", "the cat sat"),
+            (8, "st".to_string(), "sat".to_string())
+        );
+        // Change in middle (backs off to word boundary)
+        assert_eq!(
+            diff_middle("the recieve cat", "the receive cat"),
+            (4, "recieve".to_string(), "receive".to_string())
+        );
+        // Emoji / UTF-16 surrogate
+        assert_eq!(
+            diff_middle("😀 teh cat", "😀 the cat"),
+            (3, "teh".to_string(), "the".to_string())
+        );
+        // CRLF line ending
+        assert_eq!(
+            diff_middle("line one\r\nteh two", "line one\r\nthe two"),
+            (10, "teh".to_string(), "the".to_string())
+        );
     }
 }

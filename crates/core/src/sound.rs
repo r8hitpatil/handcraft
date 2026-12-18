@@ -4,6 +4,7 @@
 //! milliseconds of shaped sine waves, written as a 16-bit mono PCM WAV that the OS can play.
 
 use std::f32::consts::TAU;
+use std::sync::{OnceLock, RwLock};
 
 /// Output sample rate in hertz.
 pub const SAMPLE_RATE: u32 = 22_050;
@@ -25,6 +26,21 @@ pub enum Cue {
     Undo,
     /// A single soft note for gentle notices.
     Soft,
+    /// One low soft note for errors.
+    Error,
+    /// Soft UI button click (~25 ms 2 kHz tick).
+    UiClick,
+    /// Soft two-tone glass tab switch (1.2 kHz -> 1.8 kHz, 60 ms).
+    UiTab,
+    /// Soft toggle blip (rising on `true`, falling on `false`, 40 ms).
+    UiToggle {
+        /// Toggle state.
+        on: bool,
+    },
+    /// Almost silent 8 ms hover tick.
+    UiHover,
+    /// Soft filtered noise whoosh (120 ms) for dialogs and popup.
+    UiOpen,
 }
 
 /// Maps the preference volume (0-100) to a linear amplitude (0.0-0.5).
@@ -79,6 +95,72 @@ fn fix_samples(fixes: usize) -> Vec<f32> {
     out
 }
 
+fn ui_click_samples() -> Vec<f32> {
+    let len = samples_for_ms(25);
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / len as f32;
+            let env = (-12.0 * t).exp() * (1.0 - t);
+            env * 0.45 * sine(2_000.0, i)
+        })
+        .collect()
+}
+
+fn ui_tab_samples() -> Vec<f32> {
+    let half = samples_for_ms(30);
+    let mut out = Vec::with_capacity(half * 2);
+    for i in 0..half {
+        let t = i as f32 / half as f32;
+        out.push((-6.0 * t).exp() * 0.4 * sine(1_200.0, i));
+    }
+    for i in 0..half {
+        let t = i as f32 / half as f32;
+        out.push((-6.0 * t).exp() * (1.0 - t) * 0.4 * sine(1_800.0, i));
+    }
+    out
+}
+
+fn ui_toggle_samples(on: bool) -> Vec<f32> {
+    let len = samples_for_ms(40);
+    let (f0, f1) = if on { (680.0, 1_020.0) } else { (960.0, 560.0) };
+    let mut phase = 0.0f32;
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / len as f32;
+            let freq = f0 + (f1 - f0) * t;
+            phase += TAU * freq / SAMPLE_RATE as f32;
+            envelope(i, len) * 0.4 * phase.sin()
+        })
+        .collect()
+}
+
+fn ui_hover_samples() -> Vec<f32> {
+    let len = samples_for_ms(8);
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / len as f32;
+            (1.0 - t) * 0.14 * sine(2_600.0, i)
+        })
+        .collect()
+}
+
+fn ui_open_samples() -> Vec<f32> {
+    let len = samples_for_ms(120);
+    let mut seed: u32 = 0x517C_C1B7;
+    let mut lp = 0.0f32;
+    (0..len)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 16) as f32 / 32_768.0 - 1.0;
+            // One-pole low-pass filter for a soft air whoosh.
+            lp += 0.12 * (noise - lp);
+            let t = i as f32 / len as f32;
+            let bell = (std::f32::consts::PI * t).sin();
+            bell * (1.0 - t * 0.5) * 0.45 * lp
+        })
+        .collect()
+}
+
 /// Renders `cue` at `volume_percent` (0-100) as a complete WAV file.
 pub fn render(cue: Cue, volume_percent: u8) -> Vec<u8> {
     let samples = match cue {
@@ -90,6 +172,12 @@ pub fn render(cue: Cue, volume_percent: u8) -> Vec<u8> {
             s
         }
         Cue::Soft => note(660.0, 70),
+        Cue::Error => note(220.0, 120),
+        Cue::UiClick => ui_click_samples(),
+        Cue::UiTab => ui_tab_samples(),
+        Cue::UiToggle { on } => ui_toggle_samples(on),
+        Cue::UiHover => ui_hover_samples(),
+        Cue::UiOpen => ui_open_samples(),
     };
     let amp = amplitude(volume_percent);
     let pcm: Vec<i16> = samples
@@ -97,6 +185,66 @@ pub fn render(cue: Cue, volume_percent: u8) -> Vec<u8> {
         .map(|s| (s.clamp(-1.0, 1.0) * amp * f32::from(i16::MAX)) as i16)
         .collect();
     wav(&pcm)
+}
+
+struct UiWavBank {
+    volume: u8,
+    click: Vec<u8>,
+    tab: Vec<u8>,
+    toggle_on: Vec<u8>,
+    toggle_off: Vec<u8>,
+    hover: Vec<u8>,
+    open: Vec<u8>,
+}
+
+impl UiWavBank {
+    fn build(volume: u8) -> Self {
+        Self {
+            volume,
+            click: render(Cue::UiClick, volume),
+            tab: render(Cue::UiTab, volume),
+            toggle_on: render(Cue::UiToggle { on: true }, volume),
+            toggle_off: render(Cue::UiToggle { on: false }, volume),
+            hover: render(Cue::UiHover, volume),
+            open: render(Cue::UiOpen, volume),
+        }
+    }
+
+    fn get(&self, cue: Cue) -> Option<&[u8]> {
+        match cue {
+            Cue::UiClick => Some(&self.click),
+            Cue::UiTab => Some(&self.tab),
+            Cue::UiToggle { on: true } => Some(&self.toggle_on),
+            Cue::UiToggle { on: false } => Some(&self.toggle_off),
+            Cue::UiHover => Some(&self.hover),
+            Cue::UiOpen => Some(&self.open),
+            _ => None,
+        }
+    }
+}
+
+static UI_BANK: OnceLock<RwLock<UiWavBank>> = OnceLock::new();
+
+/// Returns a pre-rendered WAV buffer for UI cues (`UiClick`, `UiTab`, `UiToggle`, `UiHover`, `UiOpen`).
+///
+/// Re-renders only when `volume_percent` changes; repeated clicks return from memory in < 1 ms.
+pub fn cached_ui_wav(cue: Cue, volume_percent: u8) -> Vec<u8> {
+    let lock = UI_BANK.get_or_init(|| RwLock::new(UiWavBank::build(volume_percent)));
+    if let Ok(guard) = lock.read()
+        && guard.volume == volume_percent
+        && let Some(bytes) = guard.get(cue)
+    {
+        return bytes.to_vec();
+    }
+    if let Ok(mut guard) = lock.write() {
+        if guard.volume != volume_percent {
+            *guard = UiWavBank::build(volume_percent);
+        }
+        if let Some(bytes) = guard.get(cue) {
+            return bytes.to_vec();
+        }
+    }
+    render(cue, volume_percent)
 }
 
 fn wav(pcm: &[i16]) -> Vec<u8> {

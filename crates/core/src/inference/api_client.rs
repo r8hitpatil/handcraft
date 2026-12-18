@@ -394,7 +394,13 @@ fn format_prompt(action: &PromptAction, segments: &[TextSegment]) -> (String, St
 
     let system = match action {
         PromptAction::Fix => {
-            "Fix spelling, grammar, and punctuation. Return only the corrected text."
+            "You are a spelling and grammar corrector.\n\
+             Correct typos, spelling, grammar, capitalization and punctuation in the user's text.\n\
+             Rules:\n\
+             - Keep the author's words, meaning, tone and language. Do NOT rephrase, shorten, expand, or reorder.\n\
+             - Keep all line breaks, list markers, emojis, URLs, emails, @mentions, #tags, code and numbers exactly as written.\n\
+             - If the text is already correct, return it unchanged.\n\
+             - Output ONLY the corrected text. No quotes, no explanations, no preface."
         }
         PromptAction::Rewrite => {
             "Rewrite the user's text according to the instruction provided. \
@@ -406,6 +412,11 @@ fn format_prompt(action: &PromptAction, segments: &[TextSegment]) -> (String, St
         }
     };
     (system.to_string(), text)
+}
+
+fn supports_temperature(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    !m.starts_with("o1") && !m.starts_with("o3") && !m.starts_with("o4") && !m.starts_with("gpt-5")
 }
 
 fn send_provider_request(
@@ -424,7 +435,7 @@ fn send_provider_request(
             let body = json!({
                 "systemInstruction": { "parts": [{ "text": system }] },
                 "contents": [{ "parts": [{ "text": user }] }],
-                "generationConfig": { "maxOutputTokens": max_tokens }
+                "generationConfig": gemini_generation_config(&config.model, max_tokens)
             });
             (url, vec![("x-goog-api-key", key.to_string())], body)
         }
@@ -432,6 +443,7 @@ fn send_provider_request(
             let body = json!({
                 "model": config.model,
                 "max_tokens": max_tokens,
+                "temperature": 0,
                 "system": system,
                 "messages": [{ "role": "user", "content": user }]
             });
@@ -466,14 +478,20 @@ fn send_provider_request(
                 }
                 _ => unreachable!(),
             };
-            let body = json!({
+            let mut body = json!({
                 "model": config.model,
                 "max_tokens": max_tokens,
+                "stream": false,
                 "messages": [
                     { "role": "system", "content": system },
                     { "role": "user", "content": user }
                 ]
             });
+            if supports_temperature(&config.model)
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert("temperature".to_string(), json!(0));
+            }
             (url, vec![("Authorization", format!("Bearer {key}"))], body)
         }
     };
@@ -538,7 +556,8 @@ fn build_curl_invocation(
 
     let mut cfg = String::new();
     cfg.push_str("silent\nshow-error\n");
-    cfg.push_str("connect-timeout = 10\nmax-time = 60\n");
+    // Only options every curl build understands: the Windows system curl has no HTTP/2.
+    cfg.push_str("connect-timeout = 8\nmax-time = 60\n");
     if url.trim().to_ascii_lowercase().starts_with("https://") {
         cfg.push_str("proto = \"=https\"\nproto-redir = \"=https\"\n");
     }
@@ -585,7 +604,9 @@ fn post_json_curl(
         stdin.write_all(&invocation.stdin)?;
     }
 
+    let started = std::time::Instant::now();
     let output = child.wait_with_output()?;
+    tracing::debug!(ms = started.elapsed().as_millis() as u64, "api: curl");
     if !output.status.success() {
         let failure = match output.status.code() {
             Some(6 | 7) => ApiFailure::Offline,
@@ -604,6 +625,214 @@ fn post_json_curl(
 
     serde_json::from_str::<Value>(body_text)
         .map_err(|e| InferenceError::Protocol(format!("Invalid API JSON: {e}")))
+}
+
+/// Gemini 2.5 Flash "thinks" before answering (seconds of delay); a spell fixer needs none.
+fn gemini_generation_config(model: &str, max_tokens: u32) -> Value {
+    if model.contains("2.5-flash") {
+        json!({ "maxOutputTokens": max_tokens, "temperature": 0, "thinkingConfig": { "thinkingBudget": 0 } })
+    } else {
+        json!({ "maxOutputTokens": max_tokens, "temperature": 0 })
+    }
+}
+
+/// Lists the models this key can use, fastest non-reasoning models first.
+///
+/// Calls the provider's own model-list endpoint, so new models show up without an app update.
+pub async fn list_models(config: ApiConfig) -> Result<Vec<String>, InferenceError> {
+    tokio::task::spawn_blocking(move || list_models_blocking(&config))
+        .await
+        .map_err(|e| InferenceError::WorkerCrashed(format!("model list join error: {e}")))?
+}
+
+fn list_models_blocking(config: &ApiConfig) -> Result<Vec<String>, InferenceError> {
+    let key = config.api_key.as_str();
+    let bearer = vec![("Authorization", format!("Bearer {key}"))];
+    let (url, headers): (String, Vec<(&str, String)>) = match config.provider {
+        ApiProvider::Gemini => (
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200".to_string(),
+            vec![("x-goog-api-key", key.to_string())],
+        ),
+        ApiProvider::Claude => (
+            "https://api.anthropic.com/v1/models?limit=100".to_string(),
+            vec![
+                ("x-api-key", key.to_string()),
+                ("anthropic-version", "2023-06-01".to_string()),
+            ],
+        ),
+        ApiProvider::DeepSeek => ("https://api.deepseek.com/models".to_string(), bearer),
+        ApiProvider::OpenAi => ("https://api.openai.com/v1/models".to_string(), bearer),
+        ApiProvider::Nemotron => (
+            "https://integrate.api.nvidia.com/v1/models".to_string(),
+            bearer,
+        ),
+        ApiProvider::Grok => ("https://api.x.ai/v1/models".to_string(), bearer),
+        ApiProvider::Custom => {
+            let base = config.base_url.as_deref().unwrap_or("");
+            let base = base
+                .trim_end_matches("/chat/completions")
+                .trim_end_matches('/');
+            (format!("{base}/models"), bearer)
+        }
+    };
+    let json = get_json_curl(config.command_hook.as_ref(), &url, &headers)?;
+    let ids = extract_model_ids(config.provider, &json);
+    let ranked = rank_models(ids);
+    if ranked.is_empty() {
+        return Err(InferenceError::Protocol(
+            "The provider returned no usable models".to_string(),
+        ));
+    }
+    Ok(ranked)
+}
+
+fn extract_model_ids(provider: ApiProvider, v: &Value) -> Vec<String> {
+    match provider {
+        ApiProvider::Gemini => v["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                m["supportedGenerationMethods"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("generateContent")))
+            })
+            .filter_map(|m| m["name"].as_str())
+            .map(|n| n.trim_start_matches("models/").to_string())
+            .collect(),
+        _ => v["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str())
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Lower is better: quick chat models first, "thinking" and heavyweight models last.
+fn model_score(id: &str) -> i32 {
+    let m = id.to_ascii_lowercase();
+    let mut score = 10;
+    if m.contains("flash-lite") || m.contains("haiku") || m.contains("nano") {
+        score = 0;
+    } else if m.contains("flash") || m.ends_with("-chat") {
+        score = 1;
+    } else if m.contains("mini")
+        || m.contains("instant")
+        || m.contains("fast")
+        || m.contains("small")
+    {
+        score = 2;
+    }
+    const SLOW: [&str; 8] = [
+        "reasoner",
+        "thinking",
+        "-r1",
+        "deep-research",
+        "reasoning",
+        "think",
+        "-o1",
+        "-o3",
+    ];
+    let o_series = m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4");
+    if o_series || SLOW.iter().any(|t| m.contains(t)) {
+        score += 30;
+    }
+    if m.contains("-pro") || m.contains("opus") || m.contains("sonnet") || m.contains("ultra") {
+        score += 8;
+    }
+    if m.contains("preview") || m.contains("-exp") || m.contains("-vision") || m.contains("0314") {
+        score += 2;
+    }
+    score
+}
+
+fn is_text_chat_model(id: &str) -> bool {
+    let m = id.to_ascii_lowercase();
+    const NOT_CHAT: [&str; 17] = [
+        "embed",
+        "whisper",
+        "tts",
+        "dall",
+        "image",
+        "imagen",
+        "audio",
+        "realtime",
+        "transcribe",
+        "moderation",
+        "veo",
+        "aqa",
+        "rerank",
+        "guard",
+        "safety",
+        "-search",
+        "computer-use",
+    ];
+    !NOT_CHAT.iter().any(|t| m.contains(t))
+}
+
+/// Keeps text chat models and sorts them so the fastest sensible choice comes first.
+pub fn rank_models(ids: Vec<String>) -> Vec<String> {
+    let mut ids: Vec<String> = ids.into_iter().filter(|i| is_text_chat_model(i)).collect();
+    ids.sort();
+    ids.dedup();
+    // Newer-looking names first inside the same score, then a stable sort by score.
+    ids.reverse();
+    ids.sort_by_key(|i| model_score(i));
+    ids
+}
+
+fn get_json_curl(
+    hook: Option<&CommandHook>,
+    url: &str,
+    headers: &[(&str, String)],
+) -> Result<Value, InferenceError> {
+    validate_endpoint(url)?;
+    let mut cfg = String::new();
+    cfg.push_str("silent\nshow-error\nconnect-timeout = 8\nmax-time = 20\n");
+    if url.trim().to_ascii_lowercase().starts_with("https://") {
+        cfg.push_str("proto = \"=https\"\nproto-redir = \"=https\"\n");
+    }
+    cfg.push_str(&format!("url = \"{}\"\n", curl_config_escape(url.trim())));
+    for (name, value) in headers {
+        cfg.push_str(&format!(
+            "header = \"{}\"\n",
+            curl_config_escape(&format!("{name}: {value}"))
+        ));
+    }
+    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
+    let stdin = Zeroizing::new(cfg.into_bytes());
+
+    let mut cmd = Command::new("curl");
+    cmd.args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(hook) = hook {
+        hook(&mut cmd);
+    }
+    let mut child = cmd.spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(&stdin)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let failure = match output.status.code() {
+            Some(6 | 7) => ApiFailure::Offline,
+            Some(28) => ApiFailure::Timeout,
+            _ => ApiFailure::Other,
+        };
+        return Err(InferenceError::Api(failure));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (body_text, status_text) = stdout.rsplit_once('\n').unwrap_or((&stdout, "0"));
+    let status: u16 = status_text.trim().parse().unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(InferenceError::Api(ApiFailure::from_status(status)));
+    }
+    serde_json::from_str::<Value>(body_text)
+        .map_err(|e| InferenceError::Protocol(format!("Invalid model list JSON: {e}")))
 }
 
 fn extract_text(provider: ApiProvider, v: &Value) -> Result<String, InferenceError> {
@@ -665,6 +894,35 @@ mod tests {
     fn debug_output_redacts_the_key() {
         let cfg = ApiConfig::new(ApiProvider::OpenAi, SECRET, "");
         assert!(!format!("{cfg:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn fast_models_rank_above_thinking_ones() {
+        let ids = ["deepseek-reasoner", "deepseek-chat"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(rank_models(ids)[0], "deepseek-chat");
+        let g = [
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "text-embedding-004",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let r = rank_models(g);
+        assert_eq!(r[0], "gemini-2.5-flash-lite");
+        assert!(!r.iter().any(|m| m.contains("embedding")));
+        assert_eq!(r.last().map(String::as_str), Some("gemini-2.5-pro"));
+    }
+
+    #[test]
+    fn gemini_flash_models_skip_thinking() {
+        let v = gemini_generation_config("gemini-2.5-flash", 64);
+        assert_eq!(v["thinkingConfig"]["thinkingBudget"], 0);
+        assert!(gemini_generation_config("gemini-2.5-pro", 64)["thinkingConfig"].is_null());
     }
 
     #[test]

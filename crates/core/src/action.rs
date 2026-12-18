@@ -86,6 +86,8 @@ pub struct AssistRequest {
     pub instruction: Option<UserText>,
     /// When `true`, only the single primary result is produced (no variants).
     pub primary_only: bool,
+    /// When `true`, skip the offline English check (an API model handles any language).
+    pub skip_language_gate: bool,
 }
 
 impl AssistRequest {
@@ -100,6 +102,7 @@ impl AssistRequest {
             text,
             instruction,
             primary_only: false,
+            skip_language_gate: false,
         };
         req.validate()?;
         Ok(req)
@@ -108,6 +111,12 @@ impl AssistRequest {
     /// Restricts the request to the single primary result (used by auto mode).
     pub fn primary_only(mut self) -> Self {
         self.primary_only = true;
+        self
+    }
+
+    /// Lets the engine judge the language itself instead of the offline dictionary check.
+    pub fn trust_language(mut self) -> Self {
+        self.skip_language_gate = true;
         self
     }
 

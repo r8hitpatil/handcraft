@@ -1,0 +1,48 @@
+// Loading Style 5: Aurora flow — 3 overlapping radial-gradient blobs drifting behind frost.
+export component AuroraFlow inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 104px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: 100px;
+        height: 18px;
+        border-radius: 9px;
+        background: #0D0B1A.with-alpha(0.55);
+        border-width: 1px;
+        border-color: #FFFFFF.with-alpha(0.16);
+        clip: true;
+
+        // Layer 1-3: Three drifting radial-gradient aurora blobs
+        Rectangle {
+            x: 10px + 18px * sin((root.t * 1.8) * 1rad);
+            y: -4px;
+            width: 36px;
+            height: 26px;
+            background: @radial-gradient(circle, root.accent.with-alpha(0.65) 0%, transparent 70%);
+        }
+        Rectangle {
+            x: 36px + 16px * cos((root.t * 2.2) * 1rad);
+            y: -2px;
+            width: 36px;
+            height: 26px;
+            background: @radial-gradient(circle, #A78BFA.with-alpha(0.65) 0%, transparent 70%);
+        }
+        Rectangle {
+            x: 56px - 18px * sin((root.t * 1.5) * 1rad);
+            y: -4px;
+            width: 36px;
+            height: 26px;
+            background: @radial-gradient(circle, #F472B6.with-alpha(0.65) 0%, transparent 70%);
+        }
+    }
+}
+

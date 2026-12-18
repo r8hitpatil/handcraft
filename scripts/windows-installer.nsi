@@ -19,7 +19,7 @@ RequestExecutionLevel user
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\handcraft.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS "--tray"
+!define MUI_FINISHPAGE_RUN_PARAMETERS "--after-install"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM

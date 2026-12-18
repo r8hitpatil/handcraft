@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use handcraft_core::bridge::{
     BridgeError, CaptureMethod, CaptureTarget, CapturedText, CopyReason, FieldSnapshot,
-    ReplaceOutcome, TextBridge,
+    ReplaceOutcome, ScreenRect, SnapshotScope, TextBridge,
 };
 use handcraft_core::text::UserText;
 use tracing::warn;
@@ -25,8 +25,9 @@ use super::input::{
     send_ctrl_a, send_ctrl_c, send_ctrl_v, send_ctrl_z, wait_for_modifiers_release,
 };
 use super::uia::{
-    UiaFocusInfo, focused_runtime_id_matches, init_uiautomation, inspect_focused,
-    select_in_paragraph, snapshot_paragraph,
+    UiaFocusInfo, focus_rect as uia_focus_rect, focused_runtime_id_matches, init_uiautomation,
+    inspect_focused, select_in_document, select_in_paragraph, snapshot_document_with_scope,
+    snapshot_paragraph, word_rects as uia_word_rects,
 };
 
 const DEFAULT_PASTE_SETTLE: Duration = Duration::from_millis(150);
@@ -58,6 +59,13 @@ enum BridgeJob {
         settle: Duration,
         reply: mpsc::Sender<Result<ReplaceOutcome, BridgeError>>,
     },
+    WordRects {
+        ranges: Vec<(usize, usize)>,
+        reply: mpsc::Sender<Result<Vec<ScreenRect>, BridgeError>>,
+    },
+    FocusRect {
+        reply: mpsc::Sender<Option<ScreenRect>>,
+    },
 }
 
 /// Windows implementation of [`TextBridge`].
@@ -76,6 +84,7 @@ impl WindowsTextBridge {
 
     /// Spawns the `hc-bridge` COM MTA thread with a custom paste settle delay (used by the bridge probe).
     pub fn with_paste_settle(paste_settle: Duration) -> Result<Self, BridgeError> {
+        activity::start_keyboard_idle_hook();
         let (tx, rx) = mpsc::channel::<BridgeJob>();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), BridgeError>>();
 
@@ -174,7 +183,28 @@ impl TextBridge for WindowsTextBridge {
     }
 
     fn idle_millis(&self) -> Option<u64> {
-        activity::idle_millis()
+        activity::keyboard_idle_millis().or_else(activity::idle_millis)
+    }
+
+    fn word_rects(&self, ranges: &[(usize, usize)]) -> Result<Vec<ScreenRect>, BridgeError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(BridgeJob::WordRects {
+                ranges: ranges.to_vec(),
+                reply: reply_tx,
+            })
+            .map_err(|_| BridgeError::Os("bridge worker thread exited".to_string()))?;
+        reply_rx
+            .recv_timeout(UIA_CALL_TIMEOUT)
+            .map_err(|_| BridgeError::Timeout("reading word rectangles"))?
+    }
+
+    fn focus_rect(&self) -> Option<ScreenRect> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(BridgeJob::FocusRect { reply: reply_tx })
+            .ok()?;
+        reply_rx.recv_timeout(UIA_CALL_TIMEOUT).ok().flatten()
     }
 
     fn copy_to_clipboard(&self, text: &str) -> Result<(), BridgeError> {
@@ -242,6 +272,14 @@ fn bridge_thread_loop(
             BridgeJob::Copy { text, reply } => {
                 let res = write_unicode_text(&text, false).map(|_| ());
                 // Intentionally ignore: caller may have dropped receiver.
+                let _ = reply.send(res);
+            }
+            BridgeJob::WordRects { ranges, reply } => {
+                let res = uia_word_rects(&uia, &ranges);
+                let _ = reply.send(res);
+            }
+            BridgeJob::FocusRect { reply } => {
+                let res = uia_focus_rect(&uia);
                 let _ = reply.send(res);
             }
             BridgeJob::Snapshot { reply } => {
@@ -464,7 +502,10 @@ fn handle_snapshot(uia: &uiautomation::UIAutomation) -> Result<FieldSnapshot, Br
         return Err(BridgeError::PasswordField);
     }
 
-    let info = snapshot_paragraph(uia)?;
+    let (info, scope) = match snapshot_document_with_scope(uia) {
+        Ok(res) => res,
+        Err(_) => (snapshot_paragraph(uia)?, SnapshotScope::Paragraph),
+    };
     let process_name = activity::process_name(pid).unwrap_or_default();
     let anchor = gui_caret_rect(hwnd).or(info.anchor);
     Ok(FieldSnapshot {
@@ -475,6 +516,7 @@ fn handle_snapshot(uia: &uiautomation::UIAutomation) -> Result<FieldSnapshot, Br
             selected_all: false,
         },
         process_name,
+        scope,
         paragraph: UserText::new(info.paragraph),
         caret_utf16: info.caret_utf16,
         anchor,
@@ -503,7 +545,12 @@ fn handle_replace_range(
         return Err(BridgeError::Stale);
     }
 
-    select_in_paragraph(uia, snapshot.paragraph.expose(), start, end, expected)?;
+    match snapshot.scope {
+        SnapshotScope::Document => select_in_document(uia, start, end, expected)?,
+        SnapshotScope::Paragraph => {
+            select_in_paragraph(uia, snapshot.paragraph.expose(), start, end, expected)?;
+        }
+    }
 
     // Paste over the selection so the app's own undo (Ctrl+Z) restores the old text.
     wait_for_modifiers_release();

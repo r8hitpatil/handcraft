@@ -120,6 +120,9 @@ fn detect_read_only(_uia: &UIAutomation, element: &UIElement) -> bool {
 /// Longest paragraph auto mode reads, in UTF-16 units.
 const MAX_PARAGRAPH_UNITS: i32 = 4_000;
 
+/// Longest document auto mode reads before falling back to the caret paragraph, in UTF-16 units.
+const MAX_DOCUMENT_UNITS: i32 = 6_000;
+
 /// The paragraph around the caret, read through UI Automation only.
 pub struct ParagraphInfo {
     /// Paragraph text.
@@ -261,4 +264,249 @@ pub fn select_in_paragraph(
     }
     target.select().map_err(os)?;
     Ok(())
+}
+
+/// Reads the whole document and caret offset of the focused text control, falling back to
+/// [`snapshot_paragraph`] when the document exceeds [`MAX_DOCUMENT_UNITS`].
+pub fn snapshot_document(uia: &UIAutomation) -> Result<ParagraphInfo, BridgeError> {
+    let (info, _) = snapshot_document_with_scope(uia)?;
+    Ok(info)
+}
+
+/// Same as [`snapshot_document`], also returning whether the document or paragraph fallback was used.
+pub fn snapshot_document_with_scope(
+    uia: &UIAutomation,
+) -> Result<(ParagraphInfo, handcraft_core::bridge::SnapshotScope), BridgeError> {
+    use handcraft_core::bridge::SnapshotScope;
+
+    let element = uia
+        .get_focused_element()
+        .map_err(|e| BridgeError::Os(format!("get_focused_element: {e}")))?;
+    if element.is_password().unwrap_or(false) {
+        return Err(BridgeError::PasswordField);
+    }
+    let text_pat = element
+        .get_pattern::<UITextPattern>()
+        .map_err(|_| BridgeError::UnsupportedTarget("no text pattern".to_string()))?;
+
+    let sel = text_pat
+        .get_selection()
+        .map_err(|e| BridgeError::Os(format!("get_selection: {e}")))?;
+    let pre = sel.into_iter().next().ok_or(BridgeError::NoFocusedText)?;
+    let selected = pre.get_text(1).unwrap_or_default();
+    if !selected.is_empty() {
+        return Err(BridgeError::NoFocusedText);
+    }
+
+    let doc_range = text_pat
+        .get_document_range()
+        .map_err(|e| BridgeError::Os(format!("get_document_range: {e}")))?;
+    let text = doc_range
+        .get_text(MAX_DOCUMENT_UNITS)
+        .map_err(|e| BridgeError::Os(format!("document text: {e}")))?;
+    if text.encode_utf16().count() >= MAX_DOCUMENT_UNITS as usize {
+        return Ok((snapshot_paragraph(uia)?, SnapshotScope::Paragraph));
+    }
+
+    pre.move_endpoint_by_range(
+        TextPatternRangeEndpoint::Start,
+        &doc_range,
+        TextPatternRangeEndpoint::Start,
+    )
+    .map_err(|e| BridgeError::Os(format!("caret offset: {e}")))?;
+    let before = pre
+        .get_text(MAX_DOCUMENT_UNITS)
+        .map_err(|e| BridgeError::Os(format!("caret text: {e}")))?;
+
+    Ok((
+        ParagraphInfo {
+            paragraph: text,
+            caret_utf16: before.encode_utf16().count(),
+            anchor: element_rect(&element),
+            read_only: detect_read_only(uia, &element),
+            runtime_id: element.get_runtime_id().ok(),
+        },
+        SnapshotScope::Document,
+    ))
+}
+
+/// Selects `start..end` (UTF-16 offsets of the document) after checking that the selected text
+/// still equals `expected_text`.
+pub fn select_in_document(
+    uia: &UIAutomation,
+    start: usize,
+    end: usize,
+    expected_text: &str,
+) -> Result<(), BridgeError> {
+    let element = uia
+        .get_focused_element()
+        .map_err(|e| BridgeError::Os(format!("get_focused_element: {e}")))?;
+    let text_pat = element
+        .get_pattern::<UITextPattern>()
+        .map_err(|_| BridgeError::UnsupportedTarget("no text pattern".to_string()))?;
+    let doc_range = text_pat
+        .get_document_range()
+        .map_err(|e| BridgeError::Os(format!("get_document_range: {e}")))?;
+
+    let sel = text_pat
+        .get_selection()
+        .map_err(|e| BridgeError::Os(format!("get_selection: {e}")))?;
+    let target = sel.into_iter().next().ok_or(BridgeError::NoFocusedText)?;
+    let os = |e: uiautomation::Error| BridgeError::Os(format!("select range: {e}"));
+    target
+        .move_endpoint_by_range(
+            TextPatternRangeEndpoint::Start,
+            &doc_range,
+            TextPatternRangeEndpoint::Start,
+        )
+        .map_err(os)?;
+    target
+        .move_endpoint_by_range(
+            TextPatternRangeEndpoint::End,
+            &doc_range,
+            TextPatternRangeEndpoint::Start,
+        )
+        .map_err(os)?;
+    let to_i32 = |n: usize| i32::try_from(n).map_err(|_| BridgeError::Stale);
+    let moved_end = target
+        .move_endpoint_by_unit(
+            TextPatternRangeEndpoint::End,
+            TextUnit::Character,
+            to_i32(end)?,
+        )
+        .map_err(os)?;
+    let moved_start = target
+        .move_endpoint_by_unit(
+            TextPatternRangeEndpoint::Start,
+            TextUnit::Character,
+            to_i32(start)?,
+        )
+        .map_err(os)?;
+    if moved_end != to_i32(end)? || moved_start != to_i32(start)? {
+        return Err(BridgeError::Stale);
+    }
+    let selected = target.get_text(-1).map_err(os)?;
+    if selected != expected_text {
+        return Err(BridgeError::Stale);
+    }
+    target.select().map_err(os)?;
+    Ok(())
+}
+
+/// Returns the screen bounding rectangle (last line rect) for each `(start, end)` UTF-16 range
+/// in the focused document, without changing the selection.
+pub fn word_rects(
+    uia: &UIAutomation,
+    ranges: &[(usize, usize)],
+) -> Result<Vec<ScreenRect>, BridgeError> {
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let element = uia
+        .get_focused_element()
+        .map_err(|e| BridgeError::Os(format!("get_focused_element: {e}")))?;
+    let text_pat = element
+        .get_pattern::<UITextPattern>()
+        .map_err(|_| BridgeError::UnsupportedTarget("no text pattern".to_string()))?;
+    let doc_range = text_pat
+        .get_document_range()
+        .map_err(|e| BridgeError::Os(format!("get_document_range: {e}")))?;
+    let os = |e: uiautomation::Error| BridgeError::Os(format!("word_rects: {e}"));
+
+    let mut out = Vec::with_capacity(ranges.len());
+    for &(start, end) in ranges {
+        let Ok(start_i32) = i32::try_from(start) else {
+            continue;
+        };
+        let Ok(end_i32) = i32::try_from(end) else {
+            continue;
+        };
+        let r = doc_range.clone();
+        r.move_endpoint_by_range(
+            TextPatternRangeEndpoint::End,
+            &doc_range,
+            TextPatternRangeEndpoint::Start,
+        )
+        .map_err(os)?;
+        let moved_end = r
+            .move_endpoint_by_unit(TextPatternRangeEndpoint::End, TextUnit::Character, end_i32)
+            .map_err(os)?;
+        let moved_start = r
+            .move_endpoint_by_unit(
+                TextPatternRangeEndpoint::Start,
+                TextUnit::Character,
+                start_i32,
+            )
+            .map_err(os)?;
+        if moved_end != end_i32 || moved_start != start_i32 {
+            continue;
+        }
+        if let Some(rect) = range_last_rect(&r) {
+            out.push(rect);
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the bounding rectangle of the currently focused element without reading any text.
+pub fn focus_rect(uia: &UIAutomation) -> Option<ScreenRect> {
+    let element = uia.get_focused_element().ok()?;
+    if element.is_password().unwrap_or(false) {
+        return None;
+    }
+    element_rect(&element)
+}
+
+fn range_last_rect(r: &uiautomation::patterns::UITextRange) -> Option<ScreenRect> {
+    use windows_sys::Win32::System::Com::SAFEARRAY;
+    use windows_sys::Win32::System::Ole::{
+        SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+        SafeArrayUnaccessData,
+    };
+
+    // SAFETY: `r.as_ref()` is a valid `IUIAutomationTextRange`; `GetBoundingRectangles` allocates a SAFEARRAY of `f64`.
+    let sa = unsafe { r.as_ref().GetBoundingRectangles().ok()? };
+    if sa.is_null() {
+        return None;
+    }
+    let sa_sys = sa as *mut SAFEARRAY;
+    let mut lbound = 0i32;
+    let mut ubound = -1i32;
+    // SAFETY: `sa_sys` is a valid 1-D SAFEARRAY returned by UIA.
+    let ok_bounds = unsafe {
+        SafeArrayGetLBound(sa_sys, 1, &mut lbound) == 0
+            && SafeArrayGetUBound(sa_sys, 1, &mut ubound) == 0
+    };
+    let mut result = None;
+    if ok_bounds && ubound >= lbound {
+        let count = (ubound - lbound + 1) as usize;
+        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `sa_sys` is locked for reading via `SafeArrayAccessData` and unlocked below.
+        if unsafe { SafeArrayAccessData(sa_sys, &mut ptr) } == 0 && !ptr.is_null() {
+            // SAFETY: UIA `GetBoundingRectangles` returns `count` `f64` values `[left, top, width, height, ...]`.
+            let coords = unsafe { std::slice::from_raw_parts(ptr as *const f64, count) };
+            if coords.len() >= 4 {
+                let last = (coords.len() / 4) * 4 - 4;
+                let w = coords[last + 2].round() as i32;
+                let h = coords[last + 3].round() as i32;
+                if w > 0 && h > 0 {
+                    result = Some(ScreenRect {
+                        x: coords[last].round() as i32,
+                        y: coords[last + 1].round() as i32,
+                        width: w,
+                        height: h,
+                    });
+                }
+            }
+            // SAFETY: balances `SafeArrayAccessData` above.
+            unsafe {
+                SafeArrayUnaccessData(sa_sys);
+            }
+        }
+    }
+    // SAFETY: frees the SAFEARRAY allocated by `GetBoundingRectangles`.
+    unsafe {
+        SafeArrayDestroy(sa_sys);
+    }
+    result
 }

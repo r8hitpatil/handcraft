@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::bootstrap::state::{ActivePopupSession, AppState};
 use crate::ui::toast::{ToastKind, show_toast};
+use crate::ui::{pill, underline};
 use crate::{MainWindow, PopupSuggestion, PopupWindow};
 
 /// Delay before warming the cache index on `--tray` startup.
@@ -248,6 +249,7 @@ pub fn apply_popup_state(window: &PopupWindow, state: &PopupState) {
     window.set_improve_prompt_enabled(state.improve_prompt_enabled);
     window.set_show_more_button(state.show_more_button);
     window.set_more_enabled(state.more_enabled);
+    window.set_reduced_motion(handcraft_os::shell::prefers_reduced_motion());
 }
 
 /// Warms the SQLite cache index on startup (with a 15 s delay when `--tray` is used).
@@ -364,11 +366,23 @@ pub async fn handle_hotkey_pressed(state: Arc<AppState>, popup_weak: Weak<PopupW
     }
     view.sync_more_button(over_llm_limit);
 
+    let prefs_popup = state.prefs_now();
+    let loading_style = i32::from(prefs_popup.loading_style);
+    let loading_opacity = f32::from(prefs_popup.loading_opacity) / 100.0;
+    let weak_style = popup_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak_style.upgrade() {
+            win.set_loading_style(loading_style);
+            win.set_loading_opacity(loading_opacity);
+        }
+    });
+
     let request = AssistRequest {
         action: Action::Fix,
         text: captured.text.clone(),
         instruction: None,
         primary_only: false,
+        skip_language_gate: state.readiness().is_cloud(),
     };
 
     {
@@ -643,6 +657,16 @@ async fn stream_assist_events(
     let mut v = initial_view;
     let mut first_token_logged = false;
 
+    if matches!(v.status, PopupStatus::Working) {
+        let anchor = state
+            .popup_session
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|s| s.captured.anchor));
+        underline::post_prefs(&state.prefs_now());
+        underline::post_indicator(anchor, "loading", 1.0);
+    }
+
     while let Some(event) = rx.recv().await {
         {
             let guard = match state.popup_session.lock() {
@@ -779,6 +803,7 @@ async fn stream_assist_events(
                 {
                     session.request_id = None;
                 }
+                underline::post_indicator(None, "none", 0.0);
             }
             AssistEvent::Error(msg) => {
                 if !state.readiness().is_ready() {
@@ -811,7 +836,7 @@ pub async fn handle_use_suggestion(
     cancel_active_request(&state);
     hide_popup(&popup_weak);
 
-    let (target, replacement) = {
+    let (target, original, anchor, replacement) = {
         let guard = match state.popup_session.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -830,13 +855,43 @@ pub async fn handle_use_suggestion(
         if text.is_empty() {
             return;
         }
-        (session.captured.target.clone(), text)
+        (
+            session.captured.target.clone(),
+            session.captured.text.expose().to_string(),
+            session.captured.anchor,
+            text,
+        )
     };
 
+    let words = handcraft_core::autofix::changed_words(&original, &replacement).max(1);
+    let process_name = format!("pid:{}", target.process_id);
     let bridge = Arc::clone(&state.bridge);
-    let res = tokio::task::spawn_blocking(move || bridge.replace(&target, &replacement)).await;
+    let replacement_for_bridge = replacement.clone();
+    let res =
+        tokio::task::spawn_blocking(move || bridge.replace(&target, &replacement_for_bridge)).await;
     match res {
-        Ok(Ok(ReplaceOutcome::Replaced)) => {}
+        Ok(Ok(ReplaceOutcome::Replaced)) => {
+            pill::post_status(handcraft_core::autofix::AutoStatus::Fixed { words }, anchor);
+            let history = Arc::clone(&state.history);
+            let st_clean = Arc::clone(&state);
+            let model_id = state.current_model_id();
+            let orig = original.clone();
+            let fixed = replacement.clone();
+            let count = u32::try_from(words).unwrap_or(u32::MAX);
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = history.add(
+                    handcraft_core::history::HistorySource::Manual,
+                    &process_name,
+                    &model_id,
+                    &orig,
+                    &fixed,
+                    count,
+                ) {
+                    tracing::warn!(error = %err, "failed to record manual fix history");
+                }
+                st_clean.record_storage_write_and_maybe_clean();
+            });
+        }
         Ok(Ok(ReplaceOutcome::CopiedToClipboard { .. })) => {
             show_toast(&main_weak, "Copied to clipboard", ToastKind::Info);
         }
@@ -919,6 +974,9 @@ fn show_popup_at(
             .set_position(PhysicalPosition::new(pos.x, pos.y));
         // Intentionally ignore: showing popup is best-effort.
         let _ = win.show();
+        win.set_acrylic(crate::ui::apply_window_glass(win.window()));
+        win.set_window_active(true);
+        win.global::<crate::SoundFx>().invoke_play("open".into());
     });
 }
 

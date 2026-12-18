@@ -1,0 +1,59 @@
+// Typing Style 7: Pulse grid — 2-row dot grid with a neon ripple traveling outward.
+export component PulseGrid inherits Rectangle {
+    in property <float> t: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 88px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    for col in 10: Rectangle {
+        x: 4px + col * 8px;
+        y: 0px;
+        width: 6px;
+        height: 22px;
+        background: transparent;
+
+        for row in 2: Rectangle {
+            property <float> wave: 0.5 + 0.5 * sin((root.t * 5.0 - col * 0.55 - row * 0.4) * 1rad);
+            x: 0px;
+            y: 4px + row * 8px;
+            width: 6px;
+            height: 6px;
+            background: transparent;
+
+            // Layer 1: Glow halo
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.accent.with-alpha(0.28 * wave);
+            }
+            // Layer 2: Core dot
+            Rectangle {
+                x: 1.5px;
+                y: 1.5px;
+                width: 3px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: root.accent.mix(#F472B6, col / 9.0);
+                opacity: 0.25 + 0.75 * wave;
+            }
+            // Layer 3: Bright peak spark
+            Rectangle {
+                x: 2.2px;
+                y: 2.2px;
+                width: 1.5px;
+                height: 1.5px;
+                border-radius: 0.75px;
+                background: #F2F0FF;
+                opacity: wave > 0.85 ? 0.9 : 0.0;
+            }
+        }
+    }
+}
+

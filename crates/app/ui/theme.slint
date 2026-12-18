@@ -1,35 +1,67 @@
 export global Palette {
-    out property <color> stone-950: #0C0A09;
-    out property <color> stone-900: #1C1917;
-    out property <color> stone-800: #292524;
-    out property <color> stone-700: #44403C;
-    out property <color> stone-500: #78716C;
-    out property <color> ink-1: #F5F5F4;
-    out property <color> ink-2: #A8A29E;
-    out property <color> signal: #A5D8F0;
-    out property <color> signal-dark: #0C2330;
-    out property <color> danger: #EF4444;
-    out property <color> danger-bg: #3F1515;
-    out property <length> r-sm: 8px;
-    out property <length> r-md: 12px;
-    out property <string> font-ui: "Segoe UI Variable Text";
-    // Glass material (see docs/design-plan.md, tokens).
-    out property <color> glass: #15131D.with-alpha(0.88);
+    // Deep space background
+    out property <color> space-top: #07060D;
+    out property <color> space-bottom: #0D0B1A;
+
+    // Glass material tokens
+    out property <color> glass-fill: #FFFFFF.with-alpha(0.06);
+    out property <color> glass-hover: #FFFFFF.with-alpha(0.09);
+    out property <color> glass-pressed: #FFFFFF.with-alpha(0.04);
     out property <color> glass-edge: #FFFFFF.with-alpha(0.14);
-    out property <color> glass-highlight: #FFFFFF.with-alpha(0.38);
-    out property <color> ink-glass-1: #F3F1F8;
-    out property <color> ink-glass-2: #B3B0C2;
-    out property <color> warn: #FFC7A8;
+    out property <color> glass-edge-bottom: #FFFFFF.with-alpha(0.04);
+    out property <color> glass-highlight: #FFFFFF.with-alpha(0.25);
+
+    // Neon palette
+    out property <color> neon-cyan: #22D3EE;
+    out property <color> neon-magenta: #F472B6;
+    out property <color> neon-violet: #A78BFA;
+    out property <color> neon-lime: #A3E635;
+    out property <color> neon-amber: #FBBF24;
+    out property <color> neon-red: #FB7185;
+
+    // Legacy stone/signal aliases mapped to the futuristic dark glass palette
+    out property <color> stone-950: #07060D;
+    out property <color> stone-900: #0D0B1A;
+    out property <color> stone-800: #141226;
+    out property <color> stone-700: #FFFFFF.with-alpha(0.14);
+    out property <color> stone-500: #6E6890;
+
+    out property <color> ink-1: #F2F0FF;
+    out property <color> ink-2: #A9A3C7;
+    out property <color> ink-3: #6E6890;
+    out property <color> signal: #22D3EE;
+    out property <color> signal-dark: #0A2533;
+    out property <color> danger: #FB7185;
+    out property <color> danger-bg: #3D1222;
+    out property <color> warn: #FBBF24;
+
+    out property <length> r-sm: 10px;
+    out property <length> r-md: 14px;
+    out property <length> r-lg: 20px;
+
+    out property <string> font-ui: "Segoe UI Variable Text";
+    out property <string> font-display: "Segoe UI Variable Display";
+
+    // Pill/overlay glass tokens
+    out property <color> glass: #0D0B1A.with-alpha(0.84);
+    out property <color> ink-glass-1: #F2F0FF;
+    out property <color> ink-glass-2: #A9A3C7;
 }
 
 // The one living accent. Rust sets the two stops from the chosen preset.
 export global Accent {
-    in-out property <color> a: #B9A7FF;
-    in-out property <color> b: #8FF0D0;
+    in-out property <color> a: #22D3EE;
+    in-out property <color> b: #F472B6;
+}
+
+// Global UI sound and reduced-motion bridge wired from Rust.
+export global SoundFx {
+    in-out property <bool> reduced-motion: false;
+    callback play(string);
 }
 
 export global Type {
-    out property <length> title: 18px;
+    out property <length> title: 20px;
     out property <length> heading: 15px;
     out property <length> body: 13px;
     out property <length> caption: 11px;
@@ -43,7 +75,8 @@ export global Space {
 }
 
 export global Motion {
-    out property <duration> micro: 140ms;
-    out property <duration> settle: 280ms;
+    out property <duration> micro: 120ms;
+    out property <duration> settle: 260ms;
+    out property <duration> jelly: 520ms;
     out property <duration> content: 160ms;
 }

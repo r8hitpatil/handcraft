@@ -29,7 +29,7 @@ impl CacheStore for SqliteCacheStore {
             conn.query_row(
                 "
                 SELECT id, cache_key, action, model_id, template_version,
-                       payload, input_chars, hit_count, created_at, last_used_at
+                       payload, input_chars, hit_count, created_at, last_used_at, marked
                 FROM cache_entry
                 WHERE cache_key = ?1;
                 ",
@@ -81,7 +81,7 @@ impl CacheStore for SqliteCacheStore {
             let mut stmt = conn.prepare(
                 "
                 SELECT id, cache_key, action, model_id, template_version,
-                       payload, input_chars, hit_count, created_at, last_used_at
+                       payload, input_chars, hit_count, created_at, last_used_at, marked
                 FROM cache_entry
                 ORDER BY last_used_at DESC, id DESC
                 LIMIT ?1 OFFSET ?2;
@@ -100,6 +100,24 @@ impl CacheStore for SqliteCacheStore {
         self.db.with_conn(|conn| {
             let changed = conn.execute("DELETE FROM cache_entry WHERE id = ?1;", [id])?;
             Ok(changed > 0)
+        })
+    }
+
+    fn set_marked(&self, id: i64, marked: bool) -> Result<(), CacheError> {
+        let val = i64::from(marked);
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cache_entry SET marked = ?2 WHERE id = ?1;",
+                rusqlite::params![id, val],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn delete_marked(&self) -> Result<u64, CacheError> {
+        self.db.with_conn(|conn| {
+            let changed = conn.execute("DELETE FROM cache_entry WHERE marked = 1;", [])?;
+            Ok(u64::try_from(changed).unwrap_or(0))
         })
     }
 
@@ -171,6 +189,7 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<CacheEntryRow> {
     let template_version: i64 = row.get(4)?;
     let input_chars: i64 = row.get(6)?;
     let hit_count: i64 = row.get(7)?;
+    let marked: i64 = row.get(10)?;
     Ok(CacheEntryRow {
         id: row.get(0)?,
         cache_key: row.get(1)?,
@@ -182,6 +201,7 @@ fn map_row(row: &Row<'_>) -> rusqlite::Result<CacheEntryRow> {
         hit_count: u64::try_from(hit_count).unwrap_or(0),
         created_at: row.get(8)?,
         last_used_at: row.get(9)?,
+        marked: marked != 0,
     })
 }
 

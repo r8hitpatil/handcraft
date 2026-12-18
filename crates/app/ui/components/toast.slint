@@ -1,4 +1,5 @@
-import { Palette, Type, Space, Motion } from "../theme.slint";
+import { Palette, Accent, Type, Space, Motion } from "../theme.slint";
+import { GlassPanel } from "glass.slint";
 
 export struct ToastMessage {
     id: int,
@@ -16,30 +17,34 @@ export component ToastOverlay inherits Rectangle {
         padding: Space.s16;
         spacing: Space.s8;
 
-        for toast in root.toasts: Rectangle {
-            max-width: 420px;
-            border-radius: Palette.r-sm;
-            border-width: 1px;
-            border-color: toast.kind == "error" ? Palette.danger
-                : toast.kind == "success" ? Palette.signal
-                : Palette.stone-700;
-            background: toast.kind == "error" ? Palette.danger-bg : Palette.stone-800;
-
-            animate opacity { duration: Motion.micro; }
+        for toast in root.toasts: GlassPanel {
+            max-width: 440px;
+            corner-radius: Palette.r-sm;
+            active-glow: toast.kind == "success";
+            background: toast.kind == "error"
+                ? #3D1222.with-alpha(0.92)
+                : #100E1D.with-alpha(0.92);
+            border-color: toast.kind == "error" ? Palette.neon-red.with-alpha(0.75)
+                : toast.kind == "success" ? Accent.a.with-alpha(0.75)
+                : Palette.glass-edge;
 
             HorizontalLayout {
-                padding-left: Space.s12;
-                padding-right: Space.s12;
-                padding-top: Space.s8;
-                padding-bottom: Space.s8;
+                padding: Space.s12;
+                spacing: Space.s8;
+
+                Rectangle {
+                    width: 4px;
+                    border-radius: 2px;
+                    background: toast.kind == "error" ? Palette.neon-red
+                        : toast.kind == "success" ? Accent.a
+                        : Palette.neon-violet;
+                }
 
                 Text {
                     text: toast.message;
                     font-family: Palette.font-ui;
                     font-size: Type.body;
-                    color: toast.kind == "error" ? Palette.ink-1
-                        : toast.kind == "success" ? Palette.signal
-                        : Palette.ink-1;
+                    color: Palette.ink-1;
                     wrap: word-wrap;
                 }
             }

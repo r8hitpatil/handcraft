@@ -1,0 +1,60 @@
+// Loading Style 4: Neon heartbeat — ECG pulse drawing itself with a glowing head.
+export component NeonHeartbeat inherits Rectangle {
+    in property <float> t: 0;
+    in property <float> progress: 0;
+    in property <color> accent: #22D3EE;
+    in property <float> strength: 1.0;
+
+    width: 100px;
+    height: 22px;
+    background: transparent;
+    opacity: root.strength;
+
+    property <float> rate: 1.0 + root.progress * 1.2;
+    property <float> head: (root.t * rate) - floor(root.t * rate);
+
+    // Layer 1: Glow ECG path
+    Path {
+        width: 100px;
+        height: 22px;
+        stroke: #F472B6.with-alpha(0.28);
+        stroke-width: 4.5px;
+        fill: transparent;
+        MoveTo { x: 4; y: 12; }
+        LineTo { x: 26; y: 12; }
+        LineTo { x: 34; y: 5; }
+        LineTo { x: 42; y: 18; }
+        LineTo { x: 50; y: 3; }
+        LineTo { x: 58; y: 15; }
+        LineTo { x: 66; y: 12; }
+        LineTo { x: 96; y: 12; }
+    }
+
+    // Layer 2: Core neon ECG path
+    Path {
+        width: 100px;
+        height: 22px;
+        stroke: @linear-gradient(90deg, root.accent 0%, #F472B6 50%, #A78BFA 100%);
+        stroke-width: 1.8px;
+        fill: transparent;
+        MoveTo { x: 4; y: 12; }
+        LineTo { x: 26; y: 12; }
+        LineTo { x: 34; y: 5; }
+        LineTo { x: 42; y: 18; }
+        LineTo { x: 50; y: 3; }
+        LineTo { x: 58; y: 15; }
+        LineTo { x: 66; y: 12; }
+        LineTo { x: 96; y: 12; }
+    }
+
+    // Layer 3: Glowing head pulse
+    Rectangle {
+        x: 4px + head * 88px;
+        y: 8px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: #F2F0FF;
+    }
+}
+
