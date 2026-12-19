@@ -20,7 +20,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set short CARGO_TARGET_DIR on Windows
         if: runner.os == 'Windows'
         shell: pwsh
