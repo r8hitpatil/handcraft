@@ -10,6 +10,7 @@ VIAddVersionKey "ProductName" "Handcraft"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "Handcraft setup"
+VIAddVersionKey "LegalCopyright" "Copyright (c) Handcraft Contributors"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Handcraft"
 RequestExecutionLevel user
