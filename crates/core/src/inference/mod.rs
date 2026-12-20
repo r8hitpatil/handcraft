@@ -7,7 +7,8 @@ pub mod protocol;
 pub mod worker_client;
 
 pub use api_client::{
-    ApiConfig, ApiInferenceEngine, ApiProvider, CommandHook, SwitchableEngine, normalize_model_name,
+    ApiConfig, ApiInferenceEngine, ApiProvider, ApiUsage, ApiUsageSnapshot, CommandHook,
+    SwitchableEngine, normalize_model_name,
 };
 pub use engine::{
     BenchRequest, BenchResult, DEFAULT_N_CTX, EngineStatus, GenerateEvent, GenerateRequest,

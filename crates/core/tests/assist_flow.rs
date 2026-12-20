@@ -950,3 +950,58 @@ async fn low_ram_refuses_load_with_message() {
         "unexpected error: {err_msg}"
     );
 }
+
+// characterization: changes in Phase 3
+#[tokio::test]
+async fn characterization_d4_700_char_field_fails_in_assist() {
+    let engine = StubEngine::new(vec![StubResponse::ok("unused")]);
+    let cache = make_cache();
+    let service = DefaultAssistService::new(
+        Arc::clone(&engine) as Arc<dyn InferenceEngine>,
+        Arc::clone(&cache) as Arc<dyn CacheService>,
+    )
+    .with_model(test_model());
+
+    // 700 chars is within MAX_AUTO_TEXT_CHARS (4,000) but exceeds LLM_MAX_INPUT_CHARS (600).
+    let long_text = "This is a short sentence. ".repeat(28);
+    assert!(long_text.chars().count() > LLM_MAX_INPUT_CHARS);
+
+    let (tx, rx) = mpsc::channel(16);
+    let req = AssistRequest::new(Action::Fix, UserText::new(long_text), None)
+        .expect("within MAX_INPUT_CHARS");
+    service.start(req, tx);
+
+    let events = collect_events(rx).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AssistEvent::Error(m) if m.contains("too long"))),
+        "expected LLM_MAX_INPUT_CHARS error, got {events:?}"
+    );
+}
+
+#[test]
+fn cancel_kills_slow_child_process_promptly() {
+    use handcraft_core::inference::api_client::run_command_with_cancel;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hc-fake-worker"));
+    cmd.env("HC_FAKE_WORKER_SCRIPT", r#"[{"op":"sleep","ms":10000}]"#);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_thread = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        cancel_thread.store(true, Ordering::Release);
+    });
+
+    let started = Instant::now();
+    let res = run_command_with_cancel(cmd, b"", Some(&cancel));
+    assert!(res.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "child was not killed promptly: {:?}",
+        started.elapsed()
+    );
+}

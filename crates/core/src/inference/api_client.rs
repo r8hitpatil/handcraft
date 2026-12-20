@@ -3,10 +3,12 @@
 //! When connected to an API provider, [`SwitchableEngine::connect_api`] unloads
 //! the local `llama.cpp` worker so the ~700 MB GGUF model is freed from RAM.
 
-use std::io::Write;
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -246,16 +248,102 @@ impl ApiConfig {
     }
 }
 
+/// Atomic counters for third-party API requests (counts and lengths only; never text or keys).
+#[derive(Debug, Default)]
+pub struct ApiUsage {
+    requests_started: AtomicU64,
+    requests_completed: AtomicU64,
+    requests_cancelled: AtomicU64,
+    chars_in: AtomicU64,
+    chars_out: AtomicU64,
+}
+
+/// Point-in-time snapshot of [`ApiUsage`] counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApiUsageSnapshot {
+    /// Total requests sent to `curl`.
+    pub requests_started: u64,
+    /// Total requests that completed with a parsed response.
+    pub requests_completed: u64,
+    /// Total requests cancelled before completion.
+    pub requests_cancelled: u64,
+    /// Total characters sent to the provider (prompt + user text).
+    pub chars_in: u64,
+    /// Total characters received from the provider.
+    pub chars_out: u64,
+}
+
+impl ApiUsage {
+    /// Creates zeroed API usage counters.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records the start of a request reaching `curl`.
+    pub fn record_start(&self, chars_in: usize) {
+        self.requests_started.fetch_add(1, Ordering::Relaxed);
+        self.chars_in.fetch_add(
+            u64::try_from(chars_in).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Records a completed response.
+    pub fn record_complete(&self, chars_out: usize) {
+        self.requests_completed.fetch_add(1, Ordering::Relaxed);
+        self.chars_out.fetch_add(
+            u64::try_from(chars_out).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Records a cancelled request.
+    pub fn record_cancel(&self) {
+        self.requests_cancelled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns a point-in-time snapshot of all counters.
+    pub fn snapshot(&self) -> ApiUsageSnapshot {
+        ApiUsageSnapshot {
+            requests_started: self.requests_started.load(Ordering::Relaxed),
+            requests_completed: self.requests_completed.load(Ordering::Relaxed),
+            requests_cancelled: self.requests_cancelled.load(Ordering::Relaxed),
+            chars_in: self.chars_in.load(Ordering::Relaxed),
+            chars_out: self.chars_out.load(Ordering::Relaxed),
+        }
+    }
+}
+
 /// [`InferenceEngine`] backed by a third-party HTTPS API via `curl` subprocesses
 /// (keeps zero HTTP crates in the dependency tree).
 pub struct ApiInferenceEngine {
     config: ApiConfig,
+    usage: Arc<ApiUsage>,
+    cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
 }
 
 impl ApiInferenceEngine {
     /// Creates a new API engine.
     pub fn new(config: ApiConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            usage: Arc::new(ApiUsage::new()),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Creates a new API engine sharing an existing [`ApiUsage`] counter set.
+    pub fn with_usage(config: ApiConfig, usage: Arc<ApiUsage>) -> Self {
+        Self {
+            config,
+            usage,
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Returns a snapshot of API usage counters for this engine.
+    pub fn usage(&self) -> ApiUsageSnapshot {
+        self.usage.snapshot()
     }
 
     /// Sends a minimal test prompt to verify the API key and endpoint.
@@ -283,15 +371,64 @@ impl ApiInferenceEngine {
         user: &str,
         max_tokens: u32,
     ) -> Result<String, InferenceError> {
+        self.call_chat_cancellable(system, user, max_tokens, None)
+            .await
+    }
+
+    async fn call_chat_cancellable(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<String, InferenceError> {
         let config = self.config.clone();
         let system = system.to_string();
         let user = user.to_string();
+        let usage = Arc::clone(&self.usage);
+        let chars_in = system.chars().count() + user.chars().count();
+        let started = Instant::now();
 
-        tokio::task::spawn_blocking(move || {
-            send_provider_request(&config, &system, &user, max_tokens)
+        let res = tokio::task::spawn_blocking(move || {
+            usage.record_start(chars_in);
+            let out = send_provider_request(&config, &system, &user, max_tokens, cancel.as_deref());
+            match &out {
+                Ok(text) => usage.record_complete(text.chars().count()),
+                Err(_) if cancel.as_deref().is_some_and(|c| c.load(Ordering::Acquire)) => {
+                    usage.record_cancel();
+                }
+                Err(_) => {}
+            }
+            out
         })
         .await
-        .map_err(|e| InferenceError::WorkerCrashed(format!("API task join error: {e}")))?
+        .map_err(|e| InferenceError::WorkerCrashed(format!("API task join error: {e}")))?;
+
+        let network_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let chars_out = res.as_ref().map_or(0, |t| t.chars().count());
+        tracing::info!(
+            network_ms,
+            chars_in,
+            chars_out,
+            ok = res.is_ok(),
+            "api: request"
+        );
+        res
+    }
+}
+
+struct CancelEntryGuard {
+    cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    request_id: u64,
+}
+
+impl Drop for CancelEntryGuard {
+    fn drop(&mut self) {
+        let mut guard = match self.cancels.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.remove(&self.request_id);
     }
 }
 
@@ -319,7 +456,36 @@ impl InferenceEngine for ApiInferenceEngine {
         Box::pin(async move {
             let (system, user) = format_prompt(&req.action, &req.segments);
             let started = Instant::now();
-            let text = self.call_chat(&system, &user, req.max_tokens).await?;
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            {
+                let mut guard = match self.cancels.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                guard.insert(req.id, Arc::clone(&cancel_flag));
+            }
+            let _guard = CancelEntryGuard {
+                cancels: Arc::clone(&self.cancels),
+                request_id: req.id,
+            };
+            let res = self
+                .call_chat_cancellable(
+                    &system,
+                    &user,
+                    req.max_tokens,
+                    Some(Arc::clone(&cancel_flag)),
+                )
+                .await;
+            let text = match res {
+                Ok(t) => t,
+                Err(_) if cancel_flag.load(Ordering::Acquire) => {
+                    let _ = events
+                        .send(InferenceEvent::Cancelled { request_id: req.id })
+                        .await;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
             let ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
             let tokens = u32::try_from(text.split_whitespace().count()).unwrap_or(0);
 
@@ -337,7 +503,15 @@ impl InferenceEngine for ApiInferenceEngine {
         })
     }
 
-    fn cancel(&self, _request_id: u64) {}
+    fn cancel(&self, request_id: u64) {
+        let guard = match self.cancels.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(flag) = guard.get(&request_id) {
+            flag.store(true, Ordering::Release);
+        }
+    }
 
     fn unload(&self) -> BoxFuture<'_, Result<(), InferenceError>> {
         Box::pin(async { Ok(()) })
@@ -372,6 +546,7 @@ impl InferenceEngine for ApiInferenceEngine {
 pub struct SwitchableEngine {
     local: Arc<dyn InferenceEngine>,
     api: RwLock<Option<Arc<ApiInferenceEngine>>>,
+    usage: Arc<ApiUsage>,
 }
 
 impl SwitchableEngine {
@@ -380,16 +555,25 @@ impl SwitchableEngine {
         Self {
             local,
             api: RwLock::new(None),
+            usage: Arc::new(ApiUsage::new()),
         }
     }
 
     /// Connects a third-party API provider and unloads the local model to free RAM.
     pub async fn connect_api(&self, config: ApiConfig) -> Result<(), InferenceError> {
-        let engine = Arc::new(ApiInferenceEngine::new(config));
+        let engine = Arc::new(ApiInferenceEngine::with_usage(
+            config,
+            Arc::clone(&self.usage),
+        ));
         if let Ok(mut guard) = self.api.write() {
             *guard = Some(engine);
         }
         self.local.unload().await
+    }
+
+    /// Returns a snapshot of session-wide API usage counters.
+    pub fn api_usage(&self) -> ApiUsageSnapshot {
+        self.usage.snapshot()
     }
 
     /// Disconnects the API provider and returns to local-model mode.
@@ -496,6 +680,7 @@ fn send_provider_request(
     system: &str,
     user: &str,
     max_tokens: u32,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, InferenceError> {
     let key = config.api_key.as_str();
     let (url, headers, body) = match config.provider {
@@ -568,7 +753,7 @@ fn send_provider_request(
         }
     };
 
-    let resp_json = post_json_curl(config.command_hook.as_ref(), &url, &headers, &body)?;
+    let resp_json = post_json_curl(config.command_hook.as_ref(), &url, &headers, &body, cancel)?;
     extract_text(config.provider, &resp_json)
 }
 
@@ -654,33 +839,79 @@ fn build_curl_invocation(
     })
 }
 
+/// Runs a spawned process with piped stdin/stdout/stderr, polling `cancel` every ~25 ms
+/// and killing the child if cancelled.
+pub fn run_command_with_cancel(
+    mut cmd: Command,
+    stdin_bytes: &[u8],
+    cancel: Option<&AtomicBool>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), InferenceError> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(stdin_bytes)?;
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = err.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_handle.join();
+            let _ = err_handle.join();
+            return Err(InferenceError::Api(ApiFailure::Other));
+        }
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok((status, stdout, stderr))
+}
+
 fn post_json_curl(
     hook: Option<&CommandHook>,
     url: &str,
     headers: &[(&str, String)],
     body: &Value,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Value, InferenceError> {
     let invocation = build_curl_invocation(url, headers, body)?;
 
     let mut cmd = Command::new("curl");
-    cmd.args(&invocation.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(&invocation.args);
     if let Some(hook) = hook {
         hook(&mut cmd);
     }
 
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&invocation.stdin)?;
-    }
-
     let started = std::time::Instant::now();
-    let output = child.wait_with_output()?;
+    let (status_code, stdout_bytes, _stderr_bytes) =
+        run_command_with_cancel(cmd, &invocation.stdin, cancel)?;
     tracing::debug!(ms = started.elapsed().as_millis() as u64, "api: curl");
-    if !output.status.success() {
-        let failure = match output.status.code() {
+    if !status_code.success() {
+        let failure = match status_code.code() {
             Some(6 | 7) => ApiFailure::Offline,
             Some(28) => ApiFailure::Timeout,
             _ => ApiFailure::Other,
@@ -688,7 +919,7 @@ fn post_json_curl(
         return Err(InferenceError::Api(failure));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let (body_text, status_text) = stdout.rsplit_once('\n').unwrap_or((&stdout, "0"));
     let status: u16 = status_text.trim().parse().unwrap_or(0);
     if !(200..300).contains(&status) {
