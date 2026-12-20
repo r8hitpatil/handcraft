@@ -142,6 +142,7 @@ impl AutoStatus {
             Self::EngineProblem(label) => (*label).to_string(),
             Self::ApiProblem { provider, kind } => match kind {
                 ApiFailure::KeyRejected => format!("{provider} key rejected"),
+                ApiFailure::ModelNotFound => format!("{provider} model not found"),
                 ApiFailure::Offline => "Offline".to_string(),
                 ApiFailure::RateLimited => "Rate limited · retrying soon".to_string(),
                 ApiFailure::Timeout => format!("{provider} is slow · timed out"),

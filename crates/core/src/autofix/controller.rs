@@ -156,6 +156,7 @@ fn api_failure_from_message(msg: &str) -> Option<ApiFailure> {
         ApiFailure::Timeout,
         ApiFailure::RateLimited,
         ApiFailure::KeyRejected,
+        ApiFailure::ModelNotFound,
         ApiFailure::Server,
         ApiFailure::InsecureUrl,
         ApiFailure::Other,
@@ -1392,6 +1393,7 @@ mod tests {
             ApiFailure::Timeout,
             ApiFailure::RateLimited,
             ApiFailure::KeyRejected,
+            ApiFailure::ModelNotFound,
             ApiFailure::Server,
         ] {
             assert_eq!(api_failure_from_message(&f.to_string()), Some(f));

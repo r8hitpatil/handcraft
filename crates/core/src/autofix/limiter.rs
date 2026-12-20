@@ -78,7 +78,10 @@ const STEPS: [Duration; 3] = [
 impl Backoff {
     /// Records a failure and schedules the next allowed attempt.
     pub fn on_failure(&mut self, now: Instant, failure: ApiFailure) {
-        if matches!(failure, ApiFailure::KeyRejected | ApiFailure::InsecureUrl) {
+        if matches!(
+            failure,
+            ApiFailure::KeyRejected | ApiFailure::ModelNotFound | ApiFailure::InsecureUrl
+        ) {
             // Retrying cannot help until settings change.
             self.fatal = true;
             return;
@@ -164,6 +167,16 @@ mod tests {
     fn rejected_key_stops_retries_until_reset() {
         let mut b = Backoff::default();
         b.on_failure(Instant::now(), ApiFailure::KeyRejected);
+        b.on_user_activity();
+        assert!(!b.allows(Instant::now() + Duration::from_secs(9_999)));
+        b.reset();
+        assert!(b.allows(Instant::now()));
+    }
+
+    #[test]
+    fn model_not_found_stops_retries_until_reset() {
+        let mut b = Backoff::default();
+        b.on_failure(Instant::now(), ApiFailure::ModelNotFound);
         b.on_user_activity();
         assert!(!b.allows(Instant::now() + Duration::from_secs(9_999)));
         b.reset();
