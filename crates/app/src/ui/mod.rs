@@ -227,7 +227,7 @@ pub fn dispatch_command(
                 tray_slot.update_for_engine(&state.engine.status());
             }
             AppCommand::Shutdown => {}
-            AppCommand::StartAuto => auto::start(state),
+            AppCommand::StartAuto => auto::start(state, main_weak),
             AppCommand::UndoAuto => auto::handle_undo(state).await,
             AppCommand::RestoreOriginal => auto::handle_restore_original(state).await,
             AppCommand::ReapplyLast => auto::handle_reapply_last(state).await,
@@ -239,6 +239,8 @@ pub fn dispatch_command(
                 });
             }
             AppCommand::PauseCurrentApp => auto::handle_pause_current_app(state).await,
+            AppCommand::ToggleEngine => auto::handle_toggle_engine(state, main_weak).await,
+            AppCommand::ToggleAuto => auto::handle_toggle_auto(state, main_weak).await,
             AppCommand::TogglePill => auto::handle_toggle_pill(state, main_weak).await,
             AppCommand::SavePrefs(prefs) => {
                 auto::handle_save_prefs(Arc::clone(&state), *prefs).await;

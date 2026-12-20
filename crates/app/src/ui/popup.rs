@@ -381,7 +381,7 @@ pub async fn handle_hotkey_pressed(state: Arc<AppState>, popup_weak: Weak<PopupW
         action: Action::Fix,
         text: captured.text.clone(),
         instruction: None,
-        primary_only: false,
+        primary_only: state.readiness().is_cloud(),
         skip_language_gate: state.readiness().is_cloud(),
     };
 
@@ -514,11 +514,9 @@ pub async fn handle_more_suggestions(state: Arc<AppState>, popup_weak: Weak<Popu
         session.view.status = PopupStatus::Working;
         session.view.status_text.clear();
         session.view.sync_more_button(false);
-        (
-            session.last_request.clone(),
-            current_count,
-            session.view.clone(),
-        )
+        let mut req = session.last_request.clone();
+        req.primary_only = false;
+        (req, current_count, session.view.clone())
     };
 
     push_popup_state(&popup_weak, &view);

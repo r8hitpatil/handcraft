@@ -43,11 +43,15 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
     let restore = HotKey::new(ca, Code::KeyO);
     let hide = HotKey::new(ca, Code::KeyH);
     let pause = HotKey::new(ca, Code::KeyP);
+    let toggle_engine = HotKey::new(ca, Code::KeyE);
+    let toggle_auto = HotKey::new(ca, Code::KeyA);
     for (key, name) in [
         (undo, "Ctrl+Alt+Z"),
         (restore, "Ctrl+Alt+O"),
         (hide, "Ctrl+Alt+H"),
         (pause, "Ctrl+Alt+P"),
+        (toggle_engine, "Ctrl+Alt+E"),
+        (toggle_auto, "Ctrl+Alt+A"),
     ] {
         if let Err(err) = manager.register(key) {
             // Another app owns it; the rest still work.
@@ -63,6 +67,8 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
         hide.id(),
         pause.id(),
         accept.id(),
+        toggle_engine.id(),
+        toggle_auto.id(),
     );
     let sender = rt.sender();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
@@ -81,6 +87,10 @@ pub fn register_global_hotkey(rt: &BackgroundRuntime) -> Result<HotkeyHandle, St
             AppCommand::PauseCurrentApp
         } else if event.id == ids.5 {
             AppCommand::AcceptSuggestion
+        } else if event.id == ids.6 {
+            AppCommand::ToggleEngine
+        } else if event.id == ids.7 {
+            AppCommand::ToggleAuto
         } else {
             return;
         };

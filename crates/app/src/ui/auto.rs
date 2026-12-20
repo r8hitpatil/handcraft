@@ -57,7 +57,7 @@ pub fn publish_prefs(state: &AppState) {
 }
 
 /// Builds the controller and starts the typing-pause poller. Runs inside the tokio runtime.
-pub fn start(state: Arc<AppState>) {
+pub fn start(state: Arc<AppState>, main: Weak<MainWindow>) {
     let handle = tokio::runtime::Handle::current();
 
     let st_ready = Arc::clone(&state);
@@ -67,6 +67,7 @@ pub fn start(state: Arc<AppState>) {
     let st_model = Arc::clone(&state);
     let assist: Arc<dyn AssistService> = state.assist.clone();
     let state_for_status = Arc::clone(&state);
+    let main_for_status = main.clone();
     let deps = AutoDeps {
         bridge: Arc::clone(&state.bridge),
         assist,
@@ -91,6 +92,7 @@ pub fn start(state: Arc<AppState>) {
             }
             if !matches!(status, AutoStatus::Checking | AutoStatus::WakingUp) {
                 underline::post_indicator(None, "none", 0.0);
+                push_api_usage(&state_for_status, &main_for_status);
             }
             pill::post_status(status, anchor);
         }),
@@ -186,7 +188,9 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
             PauseEvent::Active => {
                 controller.on_activity();
                 underline::post_hide();
-                if last_focus_probe.elapsed() >= Duration::from_millis(500) {
+                if prefs.typing_anim_enabled
+                    && last_focus_probe.elapsed() >= Duration::from_millis(500)
+                {
                     last_focus_probe = Instant::now();
                     let bridge = Arc::clone(&state.bridge);
                     if let Ok(rect) = tokio::task::spawn_blocking(move || bridge.focus_rect()).await
@@ -205,6 +209,16 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
             PauseEvent::ShortPause => {
                 typing = false;
                 pill::post_typing(false);
+                if cached_focus_rect.is_none()
+                    && last_focus_probe.elapsed() >= Duration::from_millis(500)
+                {
+                    last_focus_probe = Instant::now();
+                    let bridge = Arc::clone(&state.bridge);
+                    if let Ok(rect) = tokio::task::spawn_blocking(move || bridge.focus_rect()).await
+                    {
+                        cached_focus_rect = rect;
+                    }
+                }
                 let prog = pause::progress(idle_dur, long_pause);
                 pill::post_countdown(prog);
                 underline::post_indicator(cached_focus_rect, "loading", prog);
@@ -220,7 +234,7 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
                 pill::post_typing(false);
                 underline::post_indicator(cached_focus_rect, "loading", 1.0);
                 let c = Arc::clone(&controller);
-                tokio::spawn(async move { c.on_pause().await });
+                tokio::spawn(async move { c.on_pause_at(idle_dur).await });
             }
             PauseEvent::Quiet => {
                 if detector.is_pending() && idle_dur >= SHORT_PAUSE && idle_dur < long_pause {
@@ -361,14 +375,110 @@ pub fn push_storage_status(state: &AppState, weak: &Weak<MainWindow>) {
     });
 }
 
+async fn set_auto_enabled(state: &AppState, main: &Weak<MainWindow>, enabled: bool) {
+    let mut prefs = state.prefs_now();
+    prefs.auto_enabled = enabled;
+    state.set_prefs(prefs.clone());
+    publish_prefs(state);
+    push_prefs(main, &prefs);
+}
+
 /// Enables auto mode from the pill's "Auto ○" chip and persists the preference.
 pub async fn handle_enable_auto_mode(state: Arc<AppState>, main: Weak<MainWindow>) {
-    let mut prefs = state.prefs_now();
-    prefs.auto_enabled = true;
-    state.set_prefs(prefs.clone());
-    publish_prefs(&state);
-    push_prefs(&main, &prefs);
+    set_auto_enabled(&state, &main, true).await;
     pill::post_info("Auto mode on".to_string());
+}
+
+/// Toggles auto mode on or off (`Ctrl+Alt+A`).
+pub async fn handle_toggle_auto(state: Arc<AppState>, main: Weak<MainWindow>) {
+    let next = !state.prefs_now().auto_enabled;
+    set_auto_enabled(&state, &main, next).await;
+    pill::post_info(if next {
+        "Auto mode on".to_string()
+    } else {
+        "Auto mode off".to_string()
+    });
+}
+
+static LAST_ENGINE_TOGGLE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+/// Switches the active engine between API and Local (`Ctrl+Alt+E`).
+pub async fn handle_toggle_engine(state: Arc<AppState>, main: Weak<MainWindow>) {
+    let now = Instant::now();
+    let gate = LAST_ENGINE_TOGGLE.get_or_init(|| Mutex::new(None));
+    {
+        let mut guard = match gate.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(800)) {
+            return;
+        }
+        *guard = Some(now);
+    }
+
+    use handcraft_core::engine_config::{EngineChoice, Readiness, ToggleRefusal, toggle_target};
+    let local_available = state.active_model_config().is_some();
+    let api_available = state.engine_cfg.api_config().ok().flatten().is_some();
+    let current = match state.readiness() {
+        Readiness::Api { .. } => EngineChoice::Api,
+        _ => EngineChoice::Local,
+    };
+
+    let target = match toggle_target(current, local_available, api_available) {
+        Ok(t) => t,
+        Err(ToggleRefusal::NoApi) => {
+            pill::post_info("No API set up. Open Settings.".to_string());
+            return;
+        }
+        Err(ToggleRefusal::NoLocal) => {
+            pill::post_info("No local model installed.".to_string());
+            return;
+        }
+        Err(ToggleRefusal::NothingAvailable) => {
+            pill::post_info("No API or local model set up.".to_string());
+            return;
+        }
+    };
+
+    if let Err(err) = state.engine_cfg.set_choice(target) {
+        tracing::warn!(error = %err, "failed to save engine choice");
+        return;
+    }
+    let readiness = state.apply_engine_choice().await;
+    if let Some(auto) = state.auto.get() {
+        auto.reset_backoff();
+    }
+    publish_prefs(&state);
+    crate::ui::settings::push_api_state(&state, &main);
+
+    match target {
+        EngineChoice::Local => {
+            let loaded = matches!(state.engine.status(), EngineStatus::Ready { .. });
+            if !loaded {
+                pill::post_info("Local - warming up".to_string());
+                let st = Arc::clone(&state);
+                tokio::spawn(async move {
+                    warm_local_model(&st).await;
+                    pill::post_info("Local - nothing leaves this PC".to_string());
+                });
+            } else {
+                pill::post_info("Local - nothing leaves this PC".to_string());
+            }
+        }
+        EngineChoice::Api => {
+            let prefs = state.prefs_now();
+            if !prefs.api_auto_opt_in {
+                pill::post_info("API on - turn on auto checks for the API in Settings".to_string());
+            } else {
+                let provider = match readiness {
+                    Readiness::Api { provider } => provider,
+                    _ => "API",
+                };
+                pill::post_info(format!("API on - text you fix is sent to {provider}"));
+            }
+        }
+    }
 }
 
 /// Shows the setup card's recommendation.
@@ -411,6 +521,24 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     }
 }
 
+/// Pushes live API usage counters to Settings.
+pub fn push_api_usage(state: &AppState, weak: &Weak<MainWindow>) {
+    let prefs = state.prefs_now();
+    let cap = prefs.api_checks_per_hour;
+    let this_hour = state
+        .auto
+        .get()
+        .map_or(0, |auto| auto.api_checks_this_hour());
+    let since_start = state.switch.api_usage().requests_started;
+    let text = format!("This hour: {this_hour} of {cap} checks. Since start: {since_start}");
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak.upgrade() {
+            win.set_api_usage_text(text.into());
+        }
+    });
+}
+
 /// Shows the stored preferences in the Settings page.
 pub fn push_prefs(weak: &Weak<MainWindow>, prefs: &Prefs) {
     let weak = weak.clone();
@@ -429,6 +557,11 @@ pub fn push_prefs(weak: &Weak<MainWindow>, prefs: &Prefs) {
             win.set_preview_changes(prefs.preview_changes);
             win.set_preview_ms(f32::from(prefs.preview_ms));
             win.set_api_auto_opt_in(prefs.api_auto_opt_in);
+            win.set_api_mode_index(match prefs.api_mode {
+                handcraft_core::prefs::ApiMode::Smart => 0,
+                handcraft_core::prefs::ApiMode::Economy => 1,
+            });
+            win.set_api_checks_per_hour(f32::from(prefs.api_checks_per_hour));
             win.set_api_all_apps(prefs.rules.api_all_apps);
             win.set_api_allowed_apps(prefs.rules.api_allowed.join(", ").into());
             win.set_blocked_apps(prefs.rules.blocked.join(", ").into());
@@ -468,6 +601,15 @@ pub fn prefs_from_window(win: &MainWindow, current: &Prefs) -> Prefs {
     p.preview_changes = win.get_preview_changes();
     p.preview_ms = win.get_preview_ms().clamp(0.0, 1500.0).round() as u16;
     p.api_auto_opt_in = win.get_api_auto_opt_in();
+    p.api_mode = if win.get_api_mode_index() == 1 {
+        handcraft_core::prefs::ApiMode::Economy
+    } else {
+        handcraft_core::prefs::ApiMode::Smart
+    };
+    p.api_checks_per_hour = win.get_api_checks_per_hour().round().clamp(
+        f32::from(handcraft_core::autofix::MIN_API_CHECKS_PER_HOUR),
+        f32::from(handcraft_core::autofix::MAX_API_CHECKS_PER_HOUR),
+    ) as u16;
     p.rules.api_all_apps = win.get_api_all_apps();
     p.rules.api_allowed = AppRules::parse_list(win.get_api_allowed_apps().as_str());
     p.rules.blocked = AppRules::parse_list(win.get_blocked_apps().as_str());
@@ -499,9 +641,17 @@ async fn refresh_underlines(state: Arc<AppState>) {
         return;
     };
     let started = Instant::now();
-    let bridge = Arc::clone(&state.bridge);
-    let Ok(Ok(snapshot)) = tokio::task::spawn_blocking(move || bridge.snapshot_field()).await
-    else {
+    let snap_res = if let Some(auto) = state.auto.get() {
+        auto.snapshot_for_underlines().await
+    } else {
+        let bridge = Arc::clone(&state.bridge);
+        tokio::task::spawn_blocking(move || bridge.snapshot_field())
+            .await
+            .unwrap_or(Err(handcraft_core::bridge::BridgeError::Os(
+                "snapshot task failed".to_string(),
+            )))
+    };
+    let Ok(snapshot) = snap_res else {
         underline::post_hide();
         return;
     };

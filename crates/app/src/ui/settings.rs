@@ -40,6 +40,7 @@ pub async fn handle_load_settings(state: Arc<AppState>, weak: Weak<MainWindow>) 
     push_run_on_startup(&weak, enabled);
     crate::ui::auto::push_prefs(&weak, &state.prefs_now());
     crate::ui::auto::push_storage_status(&state, &weak);
+    crate::ui::auto::push_api_usage(&state, &weak);
 
     // Restore the saved engine (API key comes from the OS vault, never from a file).
     state.apply_engine_choice().await;

@@ -45,6 +45,9 @@ export component MainWindow inherits Window {
     in-out property <bool> preview-changes: true;
     in-out property <float> preview-ms: 400;
     in-out property <bool> api-auto-opt-in: false;
+    in-out property <int> api-mode-index: 0;
+    in-out property <float> api-checks-per-hour: 120;
+    in property <string> api-usage-text: "This hour: 0 of 120 checks. Since start: 0";
     in-out property <bool> api-all-apps: false;
     in-out property <string> api-allowed-apps: "";
     in-out property <string> blocked-apps: "";
@@ -270,6 +273,9 @@ export component MainWindow inherits Window {
             preview-changes <=> root.preview-changes;
             preview-ms <=> root.preview-ms;
             api-auto-opt-in <=> root.api-auto-opt-in;
+            api-mode-index <=> root.api-mode-index;
+            api-checks-per-hour <=> root.api-checks-per-hour;
+            api-usage-text: root.api-usage-text;
             api-all-apps <=> root.api-all-apps;
             api-allowed-apps <=> root.api-allowed-apps;
             blocked-apps <=> root.blocked-apps;

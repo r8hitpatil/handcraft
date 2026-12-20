@@ -28,6 +28,9 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> preview-changes: true;
     in-out property <float> preview-ms: 400;
     in-out property <bool> api-auto-opt-in: false;
+    in-out property <int> api-mode-index: 0;
+    in-out property <float> api-checks-per-hour: 120;
+    in property <string> api-usage-text: "This hour: 0 of 120 checks. Since start: 0";
     in-out property <bool> api-all-apps: false;
     in-out property <string> api-allowed-apps: "";
     in-out property <string> blocked-apps: "";
@@ -211,6 +214,14 @@ export component SettingsPage inherits Rectangle {
                     color: Palette.ink-1;
                     wrap: word-wrap;
                 }
+
+                Text {
+                    text: "Ctrl+Alt+E switches between API and Local";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
+                }
             }
         }
 
@@ -290,6 +301,51 @@ export component SettingsPage inherits Rectangle {
 
                 Text {
                     text: "Tip: press Ctrl+Alt+P to pause auto mode in the app you are typing in.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "API checks";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonComboBox {
+                        horizontal-stretch: 1;
+                        enabled: root.api-connected && root.api-auto-opt-in;
+                        model: ["Smart", "Economy"];
+                        current-index <=> root.api-mode-index;
+                        selected => { root.dirty = true; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Space.s8;
+                    Text {
+                        text: "Max API checks per hour: " + Math.round(root.api-checks-per-hour);
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    NeonSlider {
+                        horizontal-stretch: 1;
+                        minimum: 20;
+                        maximum: 600;
+                        step: 10;
+                        value <=> root.api-checks-per-hour;
+                        changed(v) => { root.dirty = true; }
+                    }
+                }
+
+                Text {
+                    text: root.api-usage-text;
                     font-family: Palette.font-ui;
                     font-size: Type.caption;
                     color: Palette.ink-2;

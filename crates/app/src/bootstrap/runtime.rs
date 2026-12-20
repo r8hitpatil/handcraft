@@ -228,6 +228,10 @@ pub enum AppCommand {
     SuggestionVisible(bool),
     /// Pause or resume auto mode in the app being typed in.
     PauseCurrentApp,
+    /// Switch the active engine between API and Local (`Ctrl+Alt+E`).
+    ToggleEngine,
+    /// Turn auto mode on or off (`Ctrl+Alt+A`).
+    ToggleAuto,
     /// Hide or show the pill.
     TogglePill,
     /// Save preferences edited in Settings.

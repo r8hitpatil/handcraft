@@ -124,7 +124,7 @@ pub fn view_for(status: &AutoStatus) -> PillView {
             secondary_action: "",
             dwell: Some(ms(9000)),
         },
-        AutoStatus::CantEdit(_) => PillView {
+        AutoStatus::CantEdit(_) | AutoStatus::ApiBudget => PillView {
             mode: "info",
             label,
             action: "",
@@ -837,7 +837,8 @@ impl PillUi {
             | AutoStatus::Checking
             | AutoStatus::WakingUp
             | AutoStatus::NeedsSetup
-            | AutoStatus::CantEdit(_) => {}
+            | AutoStatus::CantEdit(_)
+            | AutoStatus::ApiBudget => {}
         }
         if !matches!(status, AutoStatus::Suggestion { .. }) {
             self.rt.send(AppCommand::SuggestionVisible(false));
