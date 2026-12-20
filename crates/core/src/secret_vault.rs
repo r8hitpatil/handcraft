@@ -1,7 +1,7 @@
 //! OS-backed secret vault trait and error type.
 
 use thiserror::Error;
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
 /// Default secret name for the cache master key.
 pub const CACHE_MASTER_KEY_NAME: &str = "handcraft.cache.master";

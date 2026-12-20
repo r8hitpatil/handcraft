@@ -58,6 +58,9 @@ pub enum ApiFailure {
     /// The key was refused (401/403).
     #[error("The API key was rejected.")]
     KeyRejected,
+    /// The requested model name was not found or is deprecated.
+    #[error("That model name wasn't found for this provider. Check the spelling.")]
+    ModelNotFound,
     /// The provider failed (5xx).
     #[error("The API had a problem. Try again later.")]
     Server,
@@ -74,6 +77,7 @@ impl ApiFailure {
     pub fn from_status(status: u16) -> Self {
         match status {
             401 | 403 => Self::KeyRejected,
+            404 => Self::ModelNotFound,
             408 => Self::Timeout,
             429 => Self::RateLimited,
             500..=599 => Self::Server,
@@ -88,6 +92,7 @@ impl ApiFailure {
             Self::Timeout => "API timed out",
             Self::RateLimited => "Rate limited · pausing",
             Self::KeyRejected => "API key rejected",
+            Self::ModelNotFound => "Model not found",
             Self::Server => "API unavailable",
             Self::InsecureUrl => "API address not allowed",
             Self::Other => "API error",

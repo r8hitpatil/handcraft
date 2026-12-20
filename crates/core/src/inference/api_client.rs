@@ -79,7 +79,9 @@ impl ApiProvider {
             .unwrap_or(Self::Custom)
     }
 
-    /// Default lightweight/fast model name for this provider.
+    /// Legacy fallback model name for settings saved by older versions (empty stored model).
+    ///
+    /// Never offered to the user as a choice; new configurations must supply an explicit model.
     pub fn default_model(self) -> &'static str {
         match self {
             Self::Gemini => "gemini-2.5-flash",
@@ -136,8 +138,78 @@ impl std::fmt::Debug for ApiConfig {
     }
 }
 
+/// Maximum allowed length (in bytes) of a normalized model name.
+const MAX_MODEL_NAME_LEN: usize = 128;
+
+/// Cleans and validates a user-entered model name.
+///
+/// Strips invisible characters (zero-width characters, BOM, non-breaking spaces),
+/// trims whitespace, unwraps one pair of surrounding quotes or backticks, and for
+/// [`ApiProvider::Gemini`] strips a leading `models/` resource prefix. Preserves
+/// original letter case and rejects whitespace, control characters, `..`,
+/// over-length names, and any character outside `[A-Za-z0-9._-:/@+]`.
+pub fn normalize_model_name(provider: ApiProvider, raw: &str) -> Result<String, &'static str> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200B}'
+                    | '\u{200C}'
+                    | '\u{200D}'
+                    | '\u{2060}'
+                    | '\u{FEFF}'
+                    | '\u{00A0}'
+                    | '\u{202F}'
+                    | '\u{2007}'
+            )
+        })
+        .collect();
+    let mut s = cleaned.trim();
+
+    if let Some(inner) = strip_surrounding_pair(s) {
+        s = inner.trim();
+    }
+
+    if provider == ApiProvider::Gemini
+        && let Some(rest) = s.strip_prefix("models/")
+    {
+        s = rest;
+    }
+
+    if s.is_empty() {
+        return Err("Enter the model name.");
+    }
+    if s.len() > MAX_MODEL_NAME_LEN {
+        return Err("Model name is too long (max 128 characters).");
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Model name cannot contain spaces or control characters.");
+    }
+    if s.contains("..") {
+        return Err("Model name cannot contain '..'.");
+    }
+    if !s.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@' | b'+')
+    }) {
+        return Err("Model name contains invalid characters.");
+    }
+
+    Ok(s.to_string())
+}
+
+fn strip_surrounding_pair(s: &str) -> Option<&str> {
+    for quote in ['"', '\'', '`'] {
+        if let Some(rest) = s.strip_prefix(quote).and_then(|r| r.strip_suffix(quote)) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
 impl ApiConfig {
-    /// Creates a new [`ApiConfig`] using the provider's default model if `model` is empty.
+    /// Creates a new [`ApiConfig`], falling back to [`ApiProvider::default_model`]
+    /// only when `model` is empty (for settings saved by older versions).
     pub fn new(
         provider: ApiProvider,
         api_key: impl Into<String>,
@@ -620,11 +692,30 @@ fn post_json_curl(
     let (body_text, status_text) = stdout.rsplit_once('\n').unwrap_or((&stdout, "0"));
     let status: u16 = status_text.trim().parse().unwrap_or(0);
     if !(200..300).contains(&status) {
-        return Err(InferenceError::Api(ApiFailure::from_status(status)));
+        return Err(InferenceError::Api(classify_api_error(status, body_text)));
     }
 
     serde_json::from_str::<Value>(body_text)
         .map_err(|e| InferenceError::Protocol(format!("Invalid API JSON: {e}")))
+}
+
+/// Maps a non-2xx HTTP response to an [`ApiFailure`] without exposing the body.
+fn classify_api_error(status: u16, body_text: &str) -> ApiFailure {
+    let kind = ApiFailure::from_status(status);
+    if status == 400 && kind == ApiFailure::Other {
+        let lower = body_text.to_ascii_lowercase();
+        if lower.contains("model_not_found")
+            || lower.contains("model not exist")
+            || lower.contains("model does not exist")
+            || lower.contains("model not found")
+            || lower.contains("no such model")
+            || lower.contains("unknown model")
+            || (lower.contains("model") && lower.contains("not found"))
+        {
+            return ApiFailure::ModelNotFound;
+        }
+    }
+    kind
 }
 
 /// Gemini 2.5 Flash "thinks" before answering (seconds of delay); a spell fixer needs none.
@@ -634,205 +725,6 @@ fn gemini_generation_config(model: &str, max_tokens: u32) -> Value {
     } else {
         json!({ "maxOutputTokens": max_tokens, "temperature": 0 })
     }
-}
-
-/// Lists the models this key can use, fastest non-reasoning models first.
-///
-/// Calls the provider's own model-list endpoint, so new models show up without an app update.
-pub async fn list_models(config: ApiConfig) -> Result<Vec<String>, InferenceError> {
-    tokio::task::spawn_blocking(move || list_models_blocking(&config))
-        .await
-        .map_err(|e| InferenceError::WorkerCrashed(format!("model list join error: {e}")))?
-}
-
-fn list_models_blocking(config: &ApiConfig) -> Result<Vec<String>, InferenceError> {
-    let key = config.api_key.as_str();
-    let bearer = vec![("Authorization", format!("Bearer {key}"))];
-    let (url, headers): (String, Vec<(&str, String)>) = match config.provider {
-        ApiProvider::Gemini => (
-            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200".to_string(),
-            vec![("x-goog-api-key", key.to_string())],
-        ),
-        ApiProvider::Claude => (
-            "https://api.anthropic.com/v1/models?limit=100".to_string(),
-            vec![
-                ("x-api-key", key.to_string()),
-                ("anthropic-version", "2023-06-01".to_string()),
-            ],
-        ),
-        ApiProvider::DeepSeek => ("https://api.deepseek.com/models".to_string(), bearer),
-        ApiProvider::OpenAi => ("https://api.openai.com/v1/models".to_string(), bearer),
-        ApiProvider::Nemotron => (
-            "https://integrate.api.nvidia.com/v1/models".to_string(),
-            bearer,
-        ),
-        ApiProvider::Grok => ("https://api.x.ai/v1/models".to_string(), bearer),
-        ApiProvider::Custom => {
-            let base = config.base_url.as_deref().unwrap_or("");
-            let base = base
-                .trim_end_matches("/chat/completions")
-                .trim_end_matches('/');
-            (format!("{base}/models"), bearer)
-        }
-    };
-    let json = get_json_curl(config.command_hook.as_ref(), &url, &headers)?;
-    let ids = extract_model_ids(config.provider, &json);
-    let ranked = rank_models(ids);
-    if ranked.is_empty() {
-        return Err(InferenceError::Protocol(
-            "The provider returned no usable models".to_string(),
-        ));
-    }
-    Ok(ranked)
-}
-
-fn extract_model_ids(provider: ApiProvider, v: &Value) -> Vec<String> {
-    match provider {
-        ApiProvider::Gemini => v["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["supportedGenerationMethods"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("generateContent")))
-            })
-            .filter_map(|m| m["name"].as_str())
-            .map(|n| n.trim_start_matches("models/").to_string())
-            .collect(),
-        _ => v["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m["id"].as_str())
-            .map(str::to_string)
-            .collect(),
-    }
-}
-
-/// Lower is better: quick chat models first, "thinking" and heavyweight models last.
-fn model_score(id: &str) -> i32 {
-    let m = id.to_ascii_lowercase();
-    let mut score = 10;
-    if m.contains("flash-lite") || m.contains("haiku") || m.contains("nano") {
-        score = 0;
-    } else if m.contains("flash") || m.ends_with("-chat") {
-        score = 1;
-    } else if m.contains("mini")
-        || m.contains("instant")
-        || m.contains("fast")
-        || m.contains("small")
-    {
-        score = 2;
-    }
-    const SLOW: [&str; 8] = [
-        "reasoner",
-        "thinking",
-        "-r1",
-        "deep-research",
-        "reasoning",
-        "think",
-        "-o1",
-        "-o3",
-    ];
-    let o_series = m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4");
-    if o_series || SLOW.iter().any(|t| m.contains(t)) {
-        score += 30;
-    }
-    if m.contains("-pro") || m.contains("opus") || m.contains("sonnet") || m.contains("ultra") {
-        score += 8;
-    }
-    if m.contains("preview") || m.contains("-exp") || m.contains("-vision") || m.contains("0314") {
-        score += 2;
-    }
-    score
-}
-
-fn is_text_chat_model(id: &str) -> bool {
-    let m = id.to_ascii_lowercase();
-    const NOT_CHAT: [&str; 17] = [
-        "embed",
-        "whisper",
-        "tts",
-        "dall",
-        "image",
-        "imagen",
-        "audio",
-        "realtime",
-        "transcribe",
-        "moderation",
-        "veo",
-        "aqa",
-        "rerank",
-        "guard",
-        "safety",
-        "-search",
-        "computer-use",
-    ];
-    !NOT_CHAT.iter().any(|t| m.contains(t))
-}
-
-/// Keeps text chat models and sorts them so the fastest sensible choice comes first.
-pub fn rank_models(ids: Vec<String>) -> Vec<String> {
-    let mut ids: Vec<String> = ids.into_iter().filter(|i| is_text_chat_model(i)).collect();
-    ids.sort();
-    ids.dedup();
-    // Newer-looking names first inside the same score, then a stable sort by score.
-    ids.reverse();
-    ids.sort_by_key(|i| model_score(i));
-    ids
-}
-
-fn get_json_curl(
-    hook: Option<&CommandHook>,
-    url: &str,
-    headers: &[(&str, String)],
-) -> Result<Value, InferenceError> {
-    validate_endpoint(url)?;
-    let mut cfg = String::new();
-    cfg.push_str("silent\nshow-error\nconnect-timeout = 8\nmax-time = 20\n");
-    if url.trim().to_ascii_lowercase().starts_with("https://") {
-        cfg.push_str("proto = \"=https\"\nproto-redir = \"=https\"\n");
-    }
-    cfg.push_str(&format!("url = \"{}\"\n", curl_config_escape(url.trim())));
-    for (name, value) in headers {
-        cfg.push_str(&format!(
-            "header = \"{}\"\n",
-            curl_config_escape(&format!("{name}: {value}"))
-        ));
-    }
-    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
-    let stdin = Zeroizing::new(cfg.into_bytes());
-
-    let mut cmd = Command::new("curl");
-    cmd.args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(hook) = hook {
-        hook(&mut cmd);
-    }
-    let mut child = cmd.spawn()?;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(&stdin)?;
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let failure = match output.status.code() {
-            Some(6 | 7) => ApiFailure::Offline,
-            Some(28) => ApiFailure::Timeout,
-            _ => ApiFailure::Other,
-        };
-        return Err(InferenceError::Api(failure));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (body_text, status_text) = stdout.rsplit_once('\n').unwrap_or((&stdout, "0"));
-    let status: u16 = status_text.trim().parse().unwrap_or(0);
-    if !(200..300).contains(&status) {
-        return Err(InferenceError::Api(ApiFailure::from_status(status)));
-    }
-    serde_json::from_str::<Value>(body_text)
-        .map_err(|e| InferenceError::Protocol(format!("Invalid model list JSON: {e}")))
 }
 
 fn extract_text(provider: ApiProvider, v: &Value) -> Result<String, InferenceError> {
@@ -897,28 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn fast_models_rank_above_thinking_ones() {
-        let ids = ["deepseek-reasoner", "deepseek-chat"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(rank_models(ids)[0], "deepseek-chat");
-        let g = [
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "text-embedding-004",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let r = rank_models(g);
-        assert_eq!(r[0], "gemini-2.5-flash-lite");
-        assert!(!r.iter().any(|m| m.contains("embedding")));
-        assert_eq!(r.last().map(String::as_str), Some("gemini-2.5-pro"));
-    }
-
-    #[test]
     fn gemini_flash_models_skip_thinking() {
         let v = gemini_generation_config("gemini-2.5-flash", 64);
         assert_eq!(v["thinkingConfig"]["thinkingBudget"], 0);
@@ -928,7 +798,91 @@ mod tests {
     #[test]
     fn http_statuses_map_to_failures() {
         assert_eq!(ApiFailure::from_status(401), ApiFailure::KeyRejected);
+        assert_eq!(ApiFailure::from_status(404), ApiFailure::ModelNotFound);
         assert_eq!(ApiFailure::from_status(429), ApiFailure::RateLimited);
         assert_eq!(ApiFailure::from_status(503), ApiFailure::Server);
+    }
+
+    #[test]
+    fn classify_api_error_maps_400_model_not_found_conservatively() {
+        assert_eq!(
+            classify_api_error(400, r#"{"error":{"message":"Model Not Exist"}}"#),
+            ApiFailure::ModelNotFound
+        );
+        assert_eq!(
+            classify_api_error(400, r#"{"error":{"code":"model_not_found"}}"#),
+            ApiFailure::ModelNotFound
+        );
+        assert_eq!(
+            classify_api_error(400, r#"{"error":{"message":"Invalid JSON payload"}}"#),
+            ApiFailure::Other
+        );
+    }
+
+    #[test]
+    fn normalize_model_name_accepts_real_models_and_strips_junk() {
+        assert_eq!(
+            normalize_model_name(ApiProvider::OpenAi, "gpt-4o-mini"),
+            Ok("gpt-4o-mini".to_string())
+        );
+        assert_eq!(
+            normalize_model_name(ApiProvider::Claude, "claude-sonnet-4-20250514"),
+            Ok("claude-sonnet-4-20250514".to_string())
+        );
+        assert_eq!(
+            normalize_model_name(
+                ApiProvider::Nemotron,
+                "nvidia/llama-3.1-nemotron-70b-instruct"
+            ),
+            Ok("nvidia/llama-3.1-nemotron-70b-instruct".to_string())
+        );
+        assert_eq!(
+            normalize_model_name(ApiProvider::Custom, "openai/gpt-4o-mini:free"),
+            Ok("openai/gpt-4o-mini:free".to_string())
+        );
+        assert_eq!(
+            normalize_model_name(
+                ApiProvider::Custom,
+                " \u{FEFF}\u{200B}\"gpt-4o-mini\"\u{00A0} "
+            ),
+            Ok("gpt-4o-mini".to_string())
+        );
+        assert_eq!(
+            normalize_model_name(
+                ApiProvider::Custom,
+                "`meta-llama/Llama-3.3-70B-Instruct+v1@2`"
+            ),
+            Ok("meta-llama/Llama-3.3-70B-Instruct+v1@2".to_string())
+        );
+        // Preserves original case.
+        assert_eq!(
+            normalize_model_name(ApiProvider::Custom, "Meta-Llama/Llama-3"),
+            Ok("Meta-Llama/Llama-3".to_string())
+        );
+        // Gemini strips leading models/.
+        assert_eq!(
+            normalize_model_name(ApiProvider::Gemini, "models/gemini-2.5-flash"),
+            Ok("gemini-2.5-flash".to_string())
+        );
+        // Non-Gemini keeps models/ if present.
+        assert_eq!(
+            normalize_model_name(ApiProvider::Custom, "models/gemini-2.5-flash"),
+            Ok("models/gemini-2.5-flash".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_model_name_rejects_invalid_and_unsafe_inputs() {
+        assert!(normalize_model_name(ApiProvider::OpenAi, "").is_err());
+        assert!(normalize_model_name(ApiProvider::OpenAi, "   \"\"  ").is_err());
+        assert!(normalize_model_name(ApiProvider::Gemini, "models/").is_err());
+        assert!(normalize_model_name(ApiProvider::OpenAi, "gpt 4o").is_err());
+        assert!(normalize_model_name(ApiProvider::OpenAi, "gpt-4o\nmini").is_err());
+        assert!(normalize_model_name(ApiProvider::OpenAi, "gpt-4o\x07").is_err());
+        assert!(normalize_model_name(ApiProvider::Gemini, "gemini-2.5-flash?key=1").is_err());
+        assert!(normalize_model_name(ApiProvider::Gemini, "gemini-2.5-flash#frag").is_err());
+        assert!(normalize_model_name(ApiProvider::Gemini, "a/../b").is_err());
+        let too_long = "a".repeat(129);
+        assert!(normalize_model_name(ApiProvider::OpenAi, &too_long).is_err());
     }
 }
