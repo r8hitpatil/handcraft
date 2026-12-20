@@ -413,6 +413,7 @@ async fn run_assist(params: RunParams) {
         AssistMode::More { current_count } => current_count,
     };
 
+    let total_started = std::time::Instant::now();
     tracing::debug!(
         assist_id = assist_id.get(),
         action = request.action.as_str(),
@@ -428,6 +429,7 @@ async fn run_assist(params: RunParams) {
     }
 
     // 1. Language gate & optional QuickFixer run only on the initial request.
+    let gate_started = std::time::Instant::now();
     let quick_fix_text = if mode == AssistMode::Initial {
         if request.action == Action::Fix
             && !request.skip_language_gate
@@ -459,6 +461,8 @@ async fn run_assist(params: RunParams) {
         None
     };
 
+    let gate_ms = u64::try_from(gate_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
     // 3. Validate LLM_MAX_INPUT_CHARS before touching engine/cache.
     let char_len = request.text.char_len();
     if char_len > LLM_MAX_INPUT_CHARS {
@@ -488,6 +492,7 @@ async fn run_assist(params: RunParams) {
     let target_total = current_count.saturating_add(batch).min(MAX_SUGGESTIONS);
 
     // 5. Cache lookup and auto-continue if fewer than target_total.
+    let cache_started = std::time::Instant::now();
     let mut accepted = Vec::new();
     let mut start_index = current_count;
     let cache_lookup = {
@@ -506,6 +511,16 @@ async fn run_assist(params: RunParams) {
                     send_event(&events, AssistEvent::FromCache(additional)).await;
                 }
                 if emit_end >= target_total {
+                    tracing::info!(
+                        assist_id = assist_id.get(),
+                        action = request.action.as_str(),
+                        gate_ms,
+                        cache_ms =
+                            u64::try_from(cache_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        cache_hit = true,
+                        chars_in = char_len,
+                        "assist: finished"
+                    );
                     send_event(&events, AssistEvent::Finished).await;
                     return;
                 }
@@ -521,6 +536,8 @@ async fn run_assist(params: RunParams) {
             tracing::warn!(assist_id = assist_id.get(), error = %err, "cache lookup task failed");
         }
     }
+
+    let cache_ms = u64::try_from(cache_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     if cancel_flag.is_cancelled() {
         send_event(&events, AssistEvent::Finished).await;
@@ -563,12 +580,28 @@ async fn run_assist(params: RunParams) {
         accepted,
     };
 
+    let engine_started = std::time::Instant::now();
     let result = match request.action {
         Action::Fix => run_fix_batches(&mut ctx, start_index, target_total).await,
         Action::Rewrite | Action::ImprovePrompt => {
             run_single_action_batch(&mut ctx, start_index, target_total).await
         }
     };
+    let network_ms = u64::try_from(engine_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let chars_out: usize = ctx.accepted.iter().map(|s| s.chars().count()).sum();
+    let total_ms = u64::try_from(total_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(
+        assist_id = assist_id.get(),
+        action = request.action.as_str(),
+        gate_ms,
+        cache_ms,
+        network_ms,
+        total_ms,
+        chars_in = char_len,
+        chars_out,
+        suggestions = ctx.accepted.len(),
+        "assist: finished"
+    );
 
     if let Err(err_msg) = result {
         send_event(&events, AssistEvent::Error(err_msg)).await;
