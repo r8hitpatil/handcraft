@@ -46,14 +46,14 @@ pub enum AppCommand {
         /// Model identifier.
         model: String,
     },
-    /// Fetches the live model list for a provider and key.
-    FetchModels {
+    /// Updates the model name for an already-connected API provider using the vault key.
+    UpdateModel {
         /// Provider index from the Settings UI ComboBox.
         provider_index: i32,
         /// Custom OpenAI-compatible base URL (when provider_index == 6).
         base_url: String,
-        /// Secret API key.
-        api_key: String,
+        /// Model identifier.
+        model: String,
     },
     /// Disconnects the third-party API provider and returns to local mode.
     DisconnectApi,

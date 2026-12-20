@@ -27,8 +27,9 @@ export component SetupWizardPage inherits Rectangle {
     in-out property <int> api-provider-index: 0;
     in-out property <string> api-base-url: "";
     in-out property <string> api-key: "";
-    in-out property <int> api-model-index: 0;
     in-out property <string> api-model: "";
+    in property <int> saved-api-provider-index: -1;
+    in property <string> saved-api-model: "";
     in property <bool> api-connected: false;
     in property <string> api-status-text: "Not connected";
 
@@ -55,43 +56,11 @@ export component SetupWizardPage inherits Rectangle {
     callback download-recommended();
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
-    callback fetch-models(int, string, string);
-    in property <[string]> api-models: [];
-    private property <bool> fetch-pending: false;
     callback try-fix(string);
     callback finish-setup();
     callback skip-setup();
 
-    pure function provider-models(idx: int) -> [string] {
-        if (idx == 0) { return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]; }
-        if (idx == 1) { return ["deepseek-chat", "deepseek-reasoner"]; }
-        if (idx == 2) { return ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]; }
-        if (idx == 3) { return ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]; }
-        if (idx == 4) { return ["nvidia/llama-3.1-nemotron-70b-instruct", "nvidia/nemotron-mini-4b-instruct"]; }
-        if (idx == 5) { return ["grok-2-latest", "grok-3-mini"]; }
-        return [];
-    }
-
-    pure function selected-model-name() -> string {
-        if (root.api-provider-index == 6) {
-            return root.api-model;
-        }
-        if (root.api-models.length > 0) {
-            return root.api-models[root.api-model-index];
-        }
-        return root.provider-models(root.api-provider-index)[root.api-model-index];
-    }
-
     background: transparent;
-
-    Timer {
-        interval: 900ms;
-        running: root.fetch-pending;
-        triggered => {
-            root.fetch-pending = false;
-            root.fetch-models(root.api-provider-index, root.api-base-url, root.api-key);
-        }
-    }
 
     VerticalLayout {
         padding: Space.s16;
@@ -312,8 +281,11 @@ export component SetupWizardPage inherits Rectangle {
                                         model: ["Gemini", "DeepSeek", "OpenAI", "Claude", "Nemotron", "Grok", "Custom"];
                                         current-index <=> root.api-provider-index;
                                         selected(i) => {
-                                            root.api-model-index = 0;
-                                            root.fetch-models(i, root.api-base-url, root.api-key);
+                                            if (i == root.saved-api-provider-index) {
+                                                root.api-model = root.saved-api-model;
+                                            } else {
+                                                root.api-model = "";
+                                            }
                                         }
                                     }
 
@@ -321,7 +293,6 @@ export component SetupWizardPage inherits Rectangle {
                                         placeholder-text: "Paste API key...";
                                         input-type: password;
                                         text <=> root.api-key;
-                                        edited => { root.fetch-pending = true; }
                                     }
 
                                     if root.api-provider-index == 6: NeonInput {
@@ -329,30 +300,27 @@ export component SetupWizardPage inherits Rectangle {
                                         text <=> root.api-base-url;
                                     }
 
-                                    if root.api-provider-index != 6: NeonComboBox {
-                                        model: root.api-models.length > 0 ? root.api-models : root.provider-models(root.api-provider-index);
-                                        current-index <=> root.api-model-index;
-                                    }
-
-                                    if root.api-provider-index == 6: NeonInput {
-                                        placeholder-text: "Model name";
+                                    NeonInput {
+                                        placeholder-text: root.api-provider-index == 6
+                                            ? "Model name (e.g. openai/gpt-4o-mini)"
+                                            : "Model name, exactly as your provider lists it";
                                         text <=> root.api-model;
                                     }
 
                                     HorizontalLayout {
                                         spacing: Space.s8;
                                         NeonButton {
-                                            text: "Test";
+                                            text: "Test connection";
                                             kind: "secondary";
                                             clicked => {
-                                                root.test-api(root.api-provider-index, root.api-base-url, root.api-key, root.selected-model-name());
+                                                root.test-api(root.api-provider-index, root.api-base-url, root.api-key, root.api-model);
                                             }
                                         }
                                         NeonButton {
                                             text: "Connect";
                                             kind: "primary";
                                             clicked => {
-                                                root.connect-api(root.api-provider-index, root.api-base-url, root.api-key, root.selected-model-name());
+                                                root.connect-api(root.api-provider-index, root.api-base-url, root.api-key, root.api-model);
                                             }
                                         }
                                     }

@@ -27,8 +27,9 @@ export component MainWindow inherits Window {
     in-out property <int> api-provider-index: 0;
     in-out property <string> api-base-url: "";
     in-out property <string> api-key: "";
-    in-out property <int> api-model-index: 0;
     in-out property <string> api-model: "";
+    in property <int> saved-api-provider-index: -1;
+    in property <string> saved-api-model: "";
     in property <bool> api-connected: false;
     in property <string> api-status-text: "Local model mode";
     in property <string> api-recommendation: "";
@@ -70,8 +71,7 @@ export component MainWindow inherits Window {
     callback toggle-run-on-startup(bool);
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
-    callback fetch-models(int, string, string);
-    in-out property <[string]> api-models: [];
+    callback update-model(int, string, string);
     callback disconnect-api();
     callback recommend-local-via-api();
 
@@ -253,10 +253,9 @@ export component MainWindow inherits Window {
             api-provider-index <=> root.api-provider-index;
             api-base-url <=> root.api-base-url;
             api-key <=> root.api-key;
-            api-model-index <=> root.api-model-index;
             api-model <=> root.api-model;
-            api-models: root.api-models;
-            fetch-models(p, u, k) => { root.fetch-models(p, u, k); }
+            saved-api-provider-index: root.saved-api-provider-index;
+            saved-api-model: root.saved-api-model;
             api-connected: root.api-connected;
             api-status-text: root.api-status-text;
             api-recommendation: root.api-recommendation;
@@ -300,6 +299,9 @@ export component MainWindow inherits Window {
             test-api(provider, base-url, key, model) => {
                 root.test-api(provider, base-url, key, model);
             }
+            update-model(provider, base-url, model) => {
+                root.update-model(provider, base-url, model);
+            }
             disconnect-api() => {
                 root.disconnect-api();
             }
@@ -325,10 +327,9 @@ export component MainWindow inherits Window {
             api-provider-index <=> root.api-provider-index;
             api-base-url <=> root.api-base-url;
             api-key <=> root.api-key;
-            api-model-index <=> root.api-model-index;
             api-model <=> root.api-model;
-            api-models: root.api-models;
-            fetch-models(p, u, k) => { root.fetch-models(p, u, k); }
+            saved-api-provider-index: root.saved-api-provider-index;
+            saved-api-model: root.saved-api-model;
             api-connected: root.api-connected;
             api-status-text: root.api-status-text;
             auto-enabled <=> root.auto-enabled;

@@ -281,12 +281,12 @@ pub fn dispatch_command(
                 )
                 .await;
             }
-            AppCommand::FetchModels {
+            AppCommand::UpdateModel {
                 provider_index,
                 base_url,
-                api_key,
+                model,
             } => {
-                settings::handle_fetch_models(state, main_weak, provider_index, base_url, api_key)
+                settings::handle_update_model(state, main_weak, provider_index, base_url, model)
                     .await;
             }
             AppCommand::DisconnectApi => {
@@ -613,11 +613,11 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
-        window.on_fetch_models(move |provider_index, base_url, api_key| {
-            rt.send(AppCommand::FetchModels {
+        window.on_update_model(move |provider_index, base_url, model| {
+            rt.send(AppCommand::UpdateModel {
                 provider_index,
                 base_url: base_url.to_string(),
-                api_key: api_key.to_string(),
+                model: model.to_string(),
             });
         });
     }
