@@ -4,9 +4,6 @@
 //! ([`AutoFixController::on_activity`]) and when it stopped ([`AutoFixController::on_pause`]).
 //! Newer typing always wins: results that arrive after more typing are discarded.
 
-use std::collections::VecDeque;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -24,16 +21,18 @@ use crate::inference::ApiFailure;
 use crate::prefs::Prefs;
 use crate::text::UserText;
 
+use super::budget::ApiBudget;
+use super::field_view::FieldView;
+use super::gate::{self, GateOutcome};
+use super::ledger::{VerifiedLedger, hash_unit, select_dirty_span};
 use super::limiter::{Backoff, RateLimiter};
 use super::rules::{AutoStatus, Refusal};
-use super::sentence::{SentenceError, SentenceSpan, diff_middle, slice_utf16, whole_text_span};
+use super::sentence::{SentenceSpan, diff_middle, slice_utf16, split_units};
+use super::trigger::{self, Trigger, TriggerInput};
 use super::trust::{AutoDecision, changed_word_ranges, changed_words, decide};
 
 /// Longest time one auto request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
-
-/// How many recently handled sentences are remembered (so a fix is never redone).
-const SEEN_CAPACITY: usize = 32;
 
 /// Receives status changes (and where they happened on screen).
 pub type StatusSink = Arc<dyn Fn(AutoStatus, Option<ScreenRect>) + Send + Sync>;
@@ -112,8 +111,10 @@ struct Prepared {
 #[derive(Default)]
 struct Inner {
     limiter: RateLimiter,
+    budget: ApiBudget,
     backoff: Backoff,
-    seen: VecDeque<u64>,
+    ledger: VerifiedLedger,
+    field_view: FieldView,
     active_request: Option<AssistRequestId>,
     pending: Option<Pending>,
     prepared: Option<Prepared>,
@@ -126,12 +127,6 @@ pub struct AutoFixController {
     deps: AutoDeps,
     generation: AtomicU64,
     inner: Mutex<Inner>,
-}
-
-fn hash_text(text: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
 }
 
 /// Maps an assist error message to an API failure kind, if it is one.
@@ -188,17 +183,17 @@ impl AutoFixController {
 
     fn remember(&self, text: &str) {
         let mut inner = self.lock();
-        let h = hash_text(text);
-        if !inner.seen.contains(&h) {
-            if inner.seen.len() >= SEEN_CAPACITY {
-                inner.seen.pop_front();
-            }
-            inner.seen.push_back(h);
+        inner.ledger.insert(text);
+        for unit in split_units(text) {
+            inner.ledger.insert(&unit.text);
         }
     }
 
-    fn was_seen(&self, text: &str) -> bool {
-        self.lock().seen.contains(&hash_text(text))
+    fn remember_units(&self, units: &[String]) {
+        let mut inner = self.lock();
+        for unit in units {
+            inner.ledger.insert(unit);
+        }
     }
 
     /// Forget API failures after the connection settings change.
@@ -207,12 +202,18 @@ impl AutoFixController {
         self.lock().nudged_setup = false;
     }
 
+    /// Returns how many automatic cloud checks were started in the current rolling hour.
+    pub fn api_checks_this_hour(&self) -> usize {
+        self.lock().budget.used_in_last_hour(Instant::now())
+    }
+
     /// Called whenever the person is typing. Cancels work in flight (latest wins).
     pub fn on_activity(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let active = {
             let mut inner = self.lock();
             inner.backoff.on_user_activity();
+            inner.field_view.invalidate();
             inner.pending = None;
             inner.prepared = None;
             inner.active_request.take()
@@ -232,28 +233,58 @@ impl AutoFixController {
     }
 
     fn skip(&self, reason: &'static str) {
-        tracing::debug!(reason, "auto: skipped");
+        tracing::debug!(skipped_reason = reason, "auto: skipped");
     }
 
     /// Reads the focused field, retrying briefly: browsers and Electron apps build their
     /// accessibility tree on the first request, so the first read often fails.
     async fn snapshot_with_retry(&self) -> Result<FieldSnapshot, BridgeError> {
+        let skip_retries = self.lock().field_view.should_skip_retries(Instant::now());
+        let max_attempts = if skip_retries { 1 } else { 3 };
         let mut last = BridgeError::NoFocusedText;
-        for attempt in 0..3 {
+        for attempt in 0..max_attempts {
             let bridge = Arc::clone(&self.deps.bridge);
             match tokio::task::spawn_blocking(move || bridge.snapshot_field()).await {
-                Ok(Ok(s)) => return Ok(s),
+                Ok(Ok(s)) => {
+                    self.lock().field_view.clear_unsupported();
+                    return Ok(s);
+                }
                 Ok(Err(e @ (BridgeError::ElevatedTarget | BridgeError::PasswordField))) => {
                     return Err(e);
                 }
-                Ok(Err(e)) => last = e,
+                Ok(Err(e)) => {
+                    if matches!(
+                        e,
+                        BridgeError::NoFocusedText | BridgeError::UnsupportedTarget(_)
+                    ) {
+                        self.lock().field_view.record_unsupported(Instant::now());
+                    }
+                    last = e;
+                }
                 Err(_) => last = BridgeError::Os("snapshot task failed".to_string()),
             }
-            if attempt < 2 {
+            if attempt + 1 < max_attempts {
                 tokio::time::sleep(Duration::from_millis(220)).await;
             }
         }
         Err(last)
+    }
+
+    async fn snapshot_for_generation(&self, generation: u64) -> Result<FieldSnapshot, BridgeError> {
+        if let Some(cached) = self.lock().field_view.get(generation) {
+            return Ok(cached);
+        }
+        let snap = self.snapshot_with_retry().await?;
+        if !self.superseded(generation) {
+            self.lock().field_view.set(generation, snap.clone());
+        }
+        Ok(snap)
+    }
+
+    /// Reads (or reuses) a snapshot for local spelling underlines at the current generation.
+    pub async fn snapshot_for_underlines(&self) -> Result<FieldSnapshot, BridgeError> {
+        let generation = self.generation.load(Ordering::Acquire);
+        self.snapshot_for_generation(generation).await
     }
 
     /// Starts an auto-fix request quietly in the background before the long pause finishes.
@@ -263,24 +294,34 @@ impl AutoFixController {
         if !prefs.auto_enabled {
             return;
         }
-        let Ok(snapshot) = self.snapshot_with_retry().await else {
+        let readiness = (self.deps.readiness)();
+        let cloud = readiness.is_cloud();
+        if cloud {
+            self.skip("cloud_no_prepare");
+            return;
+        }
+        let Ok(snapshot) = self.snapshot_for_generation(generation).await else {
             return;
         };
         if snapshot.read_only || self.superseded(generation) {
             return;
         }
-        let readiness = (self.deps.readiness)();
-        let cloud = readiness.is_cloud();
         if prefs.rules.check(&snapshot.process_name, cloud).is_err() {
             return;
         }
         if cloud && !prefs.api_auto_opt_in {
             return;
         }
-        let Ok(span) = whole_text_span(snapshot.paragraph.expose(), snapshot.caret_utf16) else {
-            return;
+        let span = {
+            let inner = self.lock();
+            let Ok((span, _)) =
+                select_dirty_span(snapshot.paragraph.expose(), &inner.ledger, true, cloud)
+            else {
+                return;
+            };
+            span
         };
-        if self.was_seen(&span.text) || !readiness.is_ready() {
+        if !readiness.is_ready() {
             return;
         }
         if !self.lock().backoff.allows(Instant::now()) {
@@ -310,7 +351,7 @@ impl AutoFixController {
             }
             inner.prepared = Some(Prepared {
                 generation,
-                text_hash: hash_text(&span.text),
+                text_hash: hash_unit(&span.text),
                 rx,
             });
         }
@@ -366,6 +407,12 @@ impl AutoFixController {
 
     /// Checks the current sentence once the person has paused.
     pub async fn on_pause(self: &Arc<Self>) {
+        let user_pause = Duration::from_millis(u64::from((self.deps.prefs)().auto_pause_ms));
+        self.on_pause_at(user_pause).await;
+    }
+
+    /// Checks dirty units using the observed `idle` duration.
+    pub async fn on_pause_at(self: &Arc<Self>, idle: Duration) {
         let started = Instant::now();
         let generation = self.generation.load(Ordering::Acquire);
         let prefs = (self.deps.prefs)();
@@ -374,8 +421,9 @@ impl AutoFixController {
             return;
         }
 
-        // 1. Read the field silently. Password fields, terminals and no focus stay silent.
-        let snapshot = match self.snapshot_with_retry().await {
+        // 1. Read the field silently (reusing FieldView if generation is unchanged).
+        let snap_started = Instant::now();
+        let snapshot = match self.snapshot_for_generation(generation).await {
             Ok(s) => s,
             Err(BridgeError::ElevatedTarget) => {
                 self.skip("snapshot_failed:ElevatedTarget");
@@ -385,12 +433,14 @@ impl AutoFixController {
             Err(err) => {
                 // Info level: this is the usual reason "nothing happened" in some apps.
                 tracing::info!(
-                    reason = %format!("snapshot_failed:{}", bridge_error_kind(&err)),
+                    skipped_reason = %format!("snapshot_failed:{}", bridge_error_kind(&err)),
+                    snapshot_ms = u64::try_from(snap_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "auto: skipped"
                 );
                 return;
             }
         };
+        let snapshot_ms = u64::try_from(snap_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if snapshot.read_only {
             self.skip("read_only");
             return;
@@ -423,24 +473,36 @@ impl AutoFixController {
             return;
         }
 
-        // 3. Find the whole field text (capped).
-        let span = match whole_text_span(snapshot.paragraph.expose(), snapshot.caret_utf16) {
-            Ok(s) => s,
-            Err(SentenceError::Empty) => {
-                self.skip("sentence_empty");
-                return;
-            }
-            Err(SentenceError::MidWord) => {
-                self.skip("sentence_mid_word");
-                return;
-            }
-            Err(SentenceError::TooLong) => {
-                self.skip("sentence_too_long");
-                return;
+        // 3. Pick only new/changed units (coalesced up to MAX_AUTO_SENTENCE_CHARS).
+        let user_pause = Duration::from_millis(u64::from(prefs.auto_pause_ms));
+        let include_trailing = !cloud || idle >= user_pause;
+        let (span, unit_texts) = {
+            let inner = self.lock();
+            match select_dirty_span(
+                snapshot.paragraph.expose(),
+                &inner.ledger,
+                include_trailing,
+                cloud,
+            ) {
+                Ok(pair) => pair,
+                Err(reason) => {
+                    self.skip(reason);
+                    return;
+                }
             }
         };
-        if self.was_seen(&span.text) {
-            self.skip("seen_before");
+        if trigger::decide(TriggerInput {
+            cloud,
+            is_prepare: false,
+            idle,
+            user_pause,
+            ended_sentence: trigger::ends_with_sentence_boundary(&span.text),
+            has_dirty_complete_unit: true,
+            unit_words: span.text.split_whitespace().count(),
+            unit_chars: span.text.chars().count(),
+        }) == Trigger::Wait
+        {
+            self.skip("trigger_wait");
             return;
         }
         let anchor = snapshot.anchor;
@@ -458,7 +520,7 @@ impl AutoFixController {
             return;
         }
 
-        let text_hash = hash_text(&span.text);
+        let text_hash = hash_unit(&span.text);
         let prepared_rx = {
             let mut inner = self.lock();
             inner
@@ -468,6 +530,7 @@ impl AutoFixController {
                 .map(|p| p.rx)
         };
 
+        let network_started = Instant::now();
         let (not_english, failure, fixed_opt) = if let Some(mut rx) = prepared_rx {
             while rx.borrow().is_none() {
                 if rx.changed().await.is_err() {
@@ -480,9 +543,43 @@ impl AutoFixController {
                 (false, Some("Cancelled".to_string()), None)
             }
         } else {
-            // 5. Back-off and rate limits.
+            // 4b. Tier-0 local gate for cloud engines (Smart vs Economy).
+            if cloud && let Some(words) = self.deps.assist.word_lookup() {
+                match gate::evaluate(&span.text, prefs.api_mode, words.as_ref()) {
+                    GateOutcome::Skip(reason) => {
+                        self.skip(reason);
+                        self.remember_units(&unit_texts);
+                        self.remember(&span.text);
+                        if reason == "not_english" {
+                            self.emit(AutoStatus::SkippedNotEnglish, anchor);
+                        }
+                        return;
+                    }
+                    GateOutcome::ApplyLocally(qf) => {
+                        self.remember_units(&unit_texts);
+                        self.remember(&span.text);
+                        let changed = changed_words(&span.text, &qf).max(1);
+                        self.apply(snapshot, span, qf, changed, generation).await;
+                        return;
+                    }
+                    GateOutcome::CallEngine => {}
+                }
+            }
+
+            // 5. Back-off, hourly cloud budget, and rate limits.
             if !self.lock().backoff.allows(Instant::now()) {
                 self.skip("backoff");
+                return;
+            }
+            if cloud
+                && self
+                    .lock()
+                    .budget
+                    .try_acquire(Instant::now(), prefs.api_checks_per_hour)
+                    .is_err()
+            {
+                self.skip("api_budget");
+                self.emit(AutoStatus::ApiBudget, anchor);
                 return;
             }
             loop {
@@ -562,6 +659,7 @@ impl AutoFixController {
             }
             (not_english, failure, result.or(quick))
         };
+        let network_ms = u64::try_from(network_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         // 8. Latest wins: more typing means this result is stale.
         if self.superseded(generation) {
@@ -572,6 +670,7 @@ impl AutoFixController {
 
         if not_english {
             self.skip("not_english");
+            self.remember_units(&unit_texts);
             self.remember(&span.text);
             self.emit(AutoStatus::SkippedNotEnglish, anchor);
             return;
@@ -597,10 +696,12 @@ impl AutoFixController {
         let Some(fixed) = fixed_opt else {
             // The engine's answer failed validation. Say nothing rather than claim a result.
             self.skip("no_result");
+            self.remember_units(&unit_texts);
             self.remember(&span.text);
             self.emit(AutoStatus::Idle, anchor);
             return;
         };
+        self.remember_units(&unit_texts);
         self.remember(&span.text);
 
         let decision = decide(&span.text, &fixed);
@@ -609,9 +710,14 @@ impl AutoFixController {
             AutoDecision::Apply { .. } => "Apply",
             AutoDecision::Suggest { .. } => "Suggest",
         };
+        let chars_in = span.text.chars().count();
+        let chars_out = fixed.trim().chars().count();
         tracing::info!(
-            ms = started.elapsed().as_millis() as u64,
-            chars = span.text.chars().count(),
+            ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            snapshot_ms,
+            network_ms,
+            chars_in,
+            chars_out,
             engine = if cloud { "api" } else { "local" },
             decision = ?decision_kind,
             "auto: done"
@@ -653,6 +759,7 @@ impl AutoFixController {
         words: usize,
         generation: u64,
     ) {
+        let apply_started = Instant::now();
         let anchor = snapshot.anchor;
         // Confirm the field still holds what we captured before touching it.
         let bridge = Arc::clone(&self.deps.bridge);
@@ -777,6 +884,12 @@ impl AutoFixController {
                         visual(VisualCue::FlashGreen { anchor: a, rects });
                     }
                 }
+                tracing::debug!(
+                    apply_ms =
+                        u64::try_from(apply_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    words,
+                    "auto: applied"
+                );
                 self.emit(AutoStatus::Fixed { words }, anchor);
             }
             Ok(ReplaceOutcome::CopiedToClipboard { .. })
@@ -829,6 +942,7 @@ impl AutoFixController {
         let end = start + orig_mid.encode_utf16().count() + tail.encode_utf16().count();
         let expected = format!("{orig_mid}{tail}");
         let replacement = format!("{fixed_mid}{tail}");
+        self.lock().field_view.invalidate();
         tokio::task::spawn_blocking(move || {
             bridge.replace_range(&snapshot, start, end, &expected, &replacement)
         })
@@ -873,9 +987,14 @@ impl AutoFixController {
 
     /// Undoes the last edit with the app's own undo (Ctrl+Z).
     pub async fn undo_last(self: &Arc<Self>) -> bool {
+        self.lock().field_view.invalidate();
         let bridge = Arc::clone(&self.deps.bridge);
         let res = tokio::task::spawn_blocking(move || bridge.undo_last_edit()).await;
         let ok = matches!(res, Ok(Ok(())));
+        if ok && let Some(edit) = self.lock().last_edit.clone() {
+            self.remember(&edit.original_text);
+            self.remember(&edit.fixed_text);
+        }
         self.emit(AutoStatus::Idle, None);
         ok
     }
@@ -905,6 +1024,8 @@ impl AutoFixController {
             })
             .await;
             if matches!(rep_res, Ok(Ok(ReplaceOutcome::Replaced))) {
+                self.remember(&edit.original_text);
+                self.remember(&edit.fixed_text);
                 if let (Some(id), Some(history)) = (edit.history_id, self.deps.history.clone()) {
                     let _ =
                         tokio::task::spawn_blocking(move || history.set_reverted(id, true)).await;
@@ -945,6 +1066,8 @@ impl AutoFixController {
             })
             .await;
             if matches!(rep_res, Ok(Ok(ReplaceOutcome::Replaced))) {
+                self.remember(&edit.original_text);
+                self.remember(&edit.fixed_text);
                 if let (Some(id), Some(history)) = (edit.history_id, self.deps.history.clone()) {
                     let _ =
                         tokio::task::spawn_blocking(move || history.set_reverted(id, false)).await;
@@ -1005,10 +1128,10 @@ mod tests {
             Ok(())
         }
         fn snapshot_field(&self) -> Result<FieldSnapshot, BridgeError> {
+            let n = self.snapshots.fetch_add(1, Ordering::SeqCst);
             if let Some(e) = &self.error {
                 return Err(e.clone());
             }
-            let n = self.snapshots.fetch_add(1, Ordering::SeqCst);
             let mut text = self.paragraph.lock().expect("lock").clone();
             if self.change_after_first && n >= 1 {
                 text.push_str("more");
@@ -1057,7 +1180,9 @@ mod tests {
         script: Script,
         calls: AtomicUsize,
         primary_only_seen: Mutex<Vec<bool>>,
+        requests_seen: Mutex<Vec<String>>,
         delay: Duration,
+        words: Option<Arc<dyn crate::fastpath::WordLookup>>,
     }
 
     impl StubAssist {
@@ -1066,7 +1191,20 @@ mod tests {
                 script,
                 calls: AtomicUsize::new(0),
                 primary_only_seen: Mutex::new(Vec::new()),
+                requests_seen: Mutex::new(Vec::new()),
                 delay: Duration::ZERO,
+                words: None,
+            })
+        }
+
+        fn with_words(script: Script, words: Arc<dyn crate::fastpath::WordLookup>) -> Arc<Self> {
+            Arc::new(Self {
+                script,
+                calls: AtomicUsize::new(0),
+                primary_only_seen: Mutex::new(Vec::new()),
+                requests_seen: Mutex::new(Vec::new()),
+                delay: Duration::ZERO,
+                words: Some(words),
             })
         }
     }
@@ -1082,6 +1220,10 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .push(request.primary_only);
+            self.requests_seen
+                .lock()
+                .expect("lock")
+                .push(request.text.expose().to_string());
             let evs: Vec<AssistEvent> = match &self.script {
                 Script::Ready(t) => vec![AssistEvent::SuggestionReady {
                     index: 0,
@@ -1111,6 +1253,9 @@ mod tests {
             AssistRequestId::new(0)
         }
         fn cancel(&self, _id: AssistRequestId) {}
+        fn word_lookup(&self) -> Option<Arc<dyn crate::fastpath::WordLookup>> {
+            self.words.clone()
+        }
     }
 
     struct Rig {
@@ -1265,7 +1410,9 @@ mod tests {
             script: Script::Ready("I received your message yesterday."),
             calls: AtomicUsize::new(0),
             primary_only_seen: Mutex::new(Vec::new()),
+            requests_seen: Mutex::new(Vec::new()),
             delay: Duration::from_millis(150),
+            words: None,
         });
         let r = rig(StubBridge::new(TYPO), assist, local(), Prefs::default());
         let c = Arc::clone(&r.controller);
@@ -1445,5 +1592,311 @@ mod tests {
                 "I received your message".to_string()
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn cloud_prepare_does_not_start_request() {
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let r = rig(
+            StubBridge::new(TYPO),
+            StubAssist::new(Script::Ready("I received your message yesterday.")),
+            cloud,
+            prefs,
+        );
+        r.controller.prepare().await;
+        assert_eq!(r.assist.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn phase3_a_five_sentences_typed_with_hesitations_sends_one_per_sentence() {
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let bridge = StubBridge::new("First word");
+        let assist = StubAssist::new(Script::Ready("unused"));
+        let r = rig(bridge.clone(), assist.clone(), cloud, prefs);
+
+        // Hesitation mid-sentence (2 s < 5 s user pause): 0 requests.
+        r.controller.on_pause_at(Duration::from_secs(2)).await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 0);
+
+        // Complete sentences typed one by one, each settling for 1.5 s.
+        let sentences = [
+            "Sentence one is complete.",
+            "Sentence two is complete.",
+            "Sentence three is complete.",
+            "Sentence four is complete.",
+            "Sentence five is complete.",
+        ];
+        let mut text = String::new();
+        for (idx, s) in sentences.iter().enumerate() {
+            if idx > 0 {
+                text.push(' ');
+            }
+            text.push_str(s);
+            *bridge.paragraph.lock().expect("lock") = text.clone();
+            r.controller.on_activity();
+            r.controller.on_pause_at(Duration::from_millis(1_500)).await;
+        }
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn phase3_b_edit_one_word_in_sentence_two_sends_only_sentence_two() {
+        let five = "One is fine. Two has a tyop here. Three is fine. Four is fine. Five is fine.";
+        let edited = "One is fine. Two has a typo here. Three is fine. Four is fine. Five is fine.";
+        let bridge = StubBridge::new(five);
+        let assist = StubAssist::new(Script::Ready(five));
+        let r = rig(bridge.clone(), assist.clone(), local(), Prefs::default());
+
+        r.controller.on_pause().await;
+        *bridge.paragraph.lock().expect("lock") = edited.to_string();
+        r.controller.on_activity();
+        r.controller.on_pause().await;
+
+        let seen = assist.requests_seen.lock().expect("lock");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], five);
+        assert_eq!(seen[1], "Two has a typo here.");
+    }
+
+    #[tokio::test]
+    async fn phase3_c_repause_unchanged_sends_zero_requests() {
+        let bridge = StubBridge::new("One is fine. Two is fine.");
+        let assist = StubAssist::new(Script::Ready("One is fine. Two is fine."));
+        let r = rig(bridge, assist.clone(), local(), Prefs::default());
+        r.controller.on_pause().await;
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_d_moving_checked_sentence_elsewhere_sends_zero_requests() {
+        let bridge = StubBridge::new("Alpha sentence is clean. Beta sentence is clean.");
+        let assist = StubAssist::new(Script::Ready(
+            "Alpha sentence is clean. Beta sentence is clean.",
+        ));
+        let r = rig(bridge.clone(), assist.clone(), local(), Prefs::default());
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 1);
+
+        // Cut and paste sentences in reversed order.
+        *bridge.paragraph.lock().expect("lock") =
+            "Beta sentence is clean. Alpha sentence is clean.".to_string();
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_e_2000_char_field_of_short_sentences_batches_under_400_chars() {
+        let long = (0..80)
+            .map(|i| format!("Sentence {i:02} is quite fine."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(long.chars().count() >= 2_000);
+
+        let bridge = StubBridge::new(&long);
+        let assist = StubAssist::new(Script::Ready("unused"));
+        let r = rig(bridge, assist.clone(), local(), Prefs::default());
+
+        // Drain all batches.
+        for _ in 0..10 {
+            r.controller.on_pause().await;
+        }
+        let seen = assist.requests_seen.lock().expect("lock");
+        assert!(seen.len() >= 5);
+        for req in seen.iter() {
+            assert!(
+                req.chars().count() <= 400,
+                "batch exceeded 400 chars: {}",
+                req.chars().count()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn phase3_f_undo_then_pause_sends_zero_requests() {
+        let bridge = StubBridge::new(TYPO);
+        let assist = StubAssist::new(Script::Ready("I received your message yesterday."));
+        let r = rig(bridge.clone(), assist.clone(), local(), Prefs::default());
+
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 1);
+
+        // Simulate target app holding the fixed text, then restore original.
+        *bridge.paragraph.lock().expect("lock") = "I received your message yesterday. ".to_string();
+        assert!(r.controller.restore_original().await);
+        *bridge.paragraph.lock().expect("lock") = TYPO.to_string();
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_g_offline_failure_keeps_unit_dirty_and_does_not_insert_ledger() {
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let r = rig(
+            StubBridge::new(TYPO),
+            StubAssist::new(Script::Fail(ApiFailure::Offline)),
+            cloud,
+            prefs,
+        );
+        r.controller.on_pause().await;
+        assert_eq!(r.assist.calls.load(Ordering::SeqCst), 1);
+        assert!(
+            !r.controller
+                .lock()
+                .ledger
+                .contains("i recieved your mesage yesterday.")
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_cloud_request_does_not_trigger_backoff() {
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let mut assist = StubAssist::new(Script::Ready("I received your message yesterday."));
+        Arc::get_mut(&mut assist).expect("unique").delay = Duration::from_millis(200);
+        let r = rig(StubBridge::new(TYPO), assist.clone(), cloud, prefs);
+
+        let c = Arc::clone(&r.controller);
+        let task = tokio::spawn(async move { c.on_pause().await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        r.controller.on_activity();
+        task.await.expect("join");
+
+        // No backoff: a subsequent pause immediately sends a new request.
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn phase4_economy_skips_clean_units_with_zero_requests() {
+        struct CleanWords;
+        impl crate::fastpath::WordLookup for CleanWords {
+            fn is_known(&self, w: &str) -> bool {
+                matches!(w, "this" | "sentence" | "is" | "clean" | "and" | "fine")
+            }
+        }
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            api_mode: crate::prefs::ApiMode::Economy,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let assist = StubAssist::with_words(Script::Ready("unused"), Arc::new(CleanWords));
+        let r = rig(
+            StubBridge::new("This sentence is clean and fine."),
+            assist.clone(),
+            cloud,
+            prefs,
+        );
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 0);
+        assert!(
+            r.controller
+                .lock()
+                .ledger
+                .contains("This sentence is clean and fine.")
+        );
+    }
+
+    #[tokio::test]
+    async fn phase4_budget_blocks_auto_when_exhausted() {
+        let mut prefs = Prefs {
+            api_auto_opt_in: true,
+            api_checks_per_hour: 20,
+            ..Prefs::default()
+        };
+        prefs.rules.api_all_apps = true;
+        let cloud = Readiness::Api { provider: "Gemini" };
+        let bridge = StubBridge::new("First sentence is wrong.");
+        let assist = StubAssist::new(Script::Ready("First sentence is right."));
+        let r = rig(bridge.clone(), assist.clone(), cloud, prefs);
+
+        let now = Instant::now();
+        {
+            let mut inner = r.controller.lock();
+            for i in 0..20 {
+                inner
+                    .budget
+                    .try_acquire(now - Duration::from_secs(100 - i), 20)
+                    .expect("slot");
+            }
+        }
+
+        r.controller.on_pause().await;
+        assert_eq!(assist.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            r.statuses.lock().expect("lock").last(),
+            Some(&AutoStatus::ApiBudget)
+        );
+    }
+
+    #[tokio::test]
+    async fn phase5_field_view_reuses_snapshot_across_underlines_prepare_and_pause() {
+        let bridge = StubBridge::new(TYPO);
+        let assist = StubAssist::new(Script::Ready("I received your message yesterday."));
+        let r = rig(bridge.clone(), assist, local(), Prefs::default());
+
+        assert!(r.controller.snapshot_for_underlines().await.is_ok());
+        r.controller.prepare().await;
+        r.controller.on_pause().await;
+        // 1 shared read (underlines + prepare + on_pause) + 1 apply safety re-read = 2 total.
+        assert_eq!(bridge.snapshots.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn phase5_field_view_invalidated_on_activity_and_paste() {
+        let bridge = StubBridge::new(TYPO);
+        let assist = StubAssist::new(Script::Ready("I received your message yesterday."));
+        let r = rig(bridge.clone(), assist, local(), Prefs::default());
+
+        assert!(r.controller.snapshot_for_underlines().await.is_ok());
+        assert_eq!(bridge.snapshots.load(Ordering::SeqCst), 1);
+
+        // Activity invalidates FieldView.
+        r.controller.on_activity();
+        assert!(r.controller.snapshot_for_underlines().await.is_ok());
+        assert_eq!(bridge.snapshots.load(Ordering::SeqCst), 2);
+
+        // Apply (paste) invalidates FieldView.
+        r.controller.on_pause().await;
+        assert!(r.controller.snapshot_for_underlines().await.is_ok());
+        // +1 for apply safety re-read, +1 for fresh snapshot after paste = 4.
+        assert_eq!(bridge.snapshots.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn phase5_negative_memory_skips_retries_after_no_focused_text() {
+        let mut bridge_mut = StubBridge::new(TYPO);
+        Arc::get_mut(&mut bridge_mut).expect("unique").error = Some(BridgeError::NoFocusedText);
+        let assist = StubAssist::new(Script::Ready("unused"));
+        let r = rig(bridge_mut.clone(), assist, local(), Prefs::default());
+
+        // First call tries 3 attempts (0..3).
+        r.controller.on_pause().await;
+        assert_eq!(bridge_mut.snapshots.load(Ordering::SeqCst), 3);
+
+        // Second call within 30 s skips retries (only 1 attempt).
+        r.controller.on_pause().await;
+        assert_eq!(bridge_mut.snapshots.load(Ordering::SeqCst), 4);
     }
 }

@@ -236,24 +236,104 @@ pub fn slice_utf16(text: &str, start: usize, end: usize) -> Option<String> {
     (off == end && started).then_some(out)
 }
 
-/// Returns the trimmed whole text of the field (without a MidWord refusal).
-pub fn whole_text_span(text: &str, _caret_utf16: usize) -> Result<SentenceSpan, SentenceError> {
-    let trimmed_start = text.trim_start();
-    let leading_bytes = text.len() - trimmed_start.len();
-    let trimmed = trimmed_start.trim_end();
-    if trimmed.is_empty() {
-        return Err(SentenceError::Empty);
+/// A sentence-like unit inside a paragraph, with UTF-16 offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    /// Start offset in the paragraph, UTF-16 code units.
+    pub start_utf16: usize,
+    /// End offset (exclusive) in the paragraph, UTF-16 code units.
+    pub end_utf16: usize,
+    /// The unit text without outer whitespace.
+    pub text: String,
+    /// `true` if terminated by `.`, `!`, `?`, `…`, or a newline.
+    pub complete: bool,
+}
+
+fn is_closing_punct(c: char) -> bool {
+    matches!(c, '"' | '\'' | ')' | ']' | '»' | '”' | '’')
+}
+
+/// Splits `text` into sentence-like [`Unit`]s with exact UTF-16 offsets.
+///
+/// Reuses the same terminator rules (`.`, `!`, `?`, `…`, and `\n`) while preserving
+/// decimals (`3.14`), abbreviations (`e.g.`), URLs, ellipsis, and trailing quotes/brackets.
+pub fn split_units(text: &str) -> Vec<Unit> {
+    let mut chars: Vec<(char, usize)> = Vec::with_capacity(text.len());
+    let mut off = 0usize;
+    for c in text.chars() {
+        chars.push((c, off));
+        off += c.len_utf16();
     }
-    if trimmed.chars().count() > MAX_AUTO_TEXT_CHARS {
-        return Err(SentenceError::TooLong);
+    let total_utf16 = off;
+
+    let mut units = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].0.is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let unit_start = i;
+        let mut unit_end = chars.len();
+        let mut complete = false;
+
+        while i < chars.len() {
+            let c = chars[i].0;
+            if c == '\n' {
+                unit_end = i;
+                complete = true;
+                i += 1;
+                break;
+            }
+            if is_terminator(c) {
+                let is_decimal = c == '.'
+                    && i > 0
+                    && chars[i - 1].0.is_ascii_digit()
+                    && chars.get(i + 1).is_some_and(|&(n, _)| n.is_ascii_digit());
+                let is_abbrev = c == '.'
+                    && i >= 2
+                    && chars[i - 1].0.is_ascii_alphabetic()
+                    && chars[i - 2].0 == '.';
+                if !is_decimal && !is_abbrev {
+                    let mut k = i + 1;
+                    while k < chars.len()
+                        && (is_terminator(chars[k].0) || is_closing_punct(chars[k].0))
+                    {
+                        k += 1;
+                    }
+                    if k == chars.len() || chars[k].0.is_whitespace() {
+                        unit_end = k;
+                        complete = true;
+                        i = k;
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+
+        while unit_end > unit_start && chars[unit_end - 1].0.is_whitespace() {
+            unit_end -= 1;
+        }
+        if unit_end > unit_start {
+            let start_utf16 = chars[unit_start].1;
+            let end_utf16 = chars.get(unit_end).map_or(total_utf16, |&(_, o)| o);
+            let unit_text: String = chars[unit_start..unit_end]
+                .iter()
+                .map(|&(c, _)| c)
+                .collect();
+            units.push(Unit {
+                start_utf16,
+                end_utf16,
+                text: unit_text,
+                complete,
+            });
+        }
     }
-    let start_utf16 = text[..leading_bytes].encode_utf16().count();
-    let end_utf16 = start_utf16 + trimmed.encode_utf16().count();
-    Ok(SentenceSpan {
-        start_utf16,
-        end_utf16,
-        text: trimmed.to_string(),
-    })
+
+    units
 }
 
 /// Returns `(prefix_len_utf16, original_mid, fixed_mid)` where only the middle differs,
@@ -332,7 +412,7 @@ pub fn diff_middle(original: &str, fixed: &str) -> (usize, String, String) {
 
 #[cfg(test)]
 mod slice_tests {
-    use super::{MAX_AUTO_TEXT_CHARS, SentenceError, diff_middle, slice_utf16, whole_text_span};
+    use super::{diff_middle, slice_utf16, split_units};
 
     #[test]
     fn slices_by_utf16_offsets() {
@@ -344,15 +424,51 @@ mod slice_tests {
     }
 
     #[test]
-    fn whole_text_span_allows_mid_word_and_caps_at_4000() {
-        let s = whole_text_span("  hello wrld", 12).expect("span");
-        assert_eq!(s.start_utf16, 2);
-        assert_eq!(s.end_utf16, 12);
-        assert_eq!(s.text, "hello wrld");
+    fn split_units_handles_decimals_abbrevs_urls_ellipsis_quotes_emoji_and_crlf() {
+        assert!(split_units("").is_empty());
+        assert!(split_units("   \r\n\t ").is_empty());
 
-        assert_eq!(whole_text_span("   \n ", 0), Err(SentenceError::Empty));
-        let too_long = "a".repeat(MAX_AUTO_TEXT_CHARS + 1);
-        assert_eq!(whole_text_span(&too_long, 0), Err(SentenceError::TooLong));
+        let u = split_units("Pi is 3.14 today. Use e.g. Rust or Go.");
+        assert_eq!(u.len(), 2);
+        assert_eq!(u[0].text, "Pi is 3.14 today.");
+        assert!(u[0].complete);
+        assert_eq!(u[1].text, "Use e.g. Rust or Go.");
+        assert!(u[1].complete);
+
+        let url = split_units("Visit https://example.com/a.b now. Next");
+        assert_eq!(url.len(), 2);
+        assert_eq!(url[0].text, "Visit https://example.com/a.b now.");
+        assert!(url[0].complete);
+        assert_eq!(url[1].text, "Next");
+        assert!(!url[1].complete);
+
+        let ell = split_units("Wait... what?! \"Hi!\" Then left.");
+        assert_eq!(ell.len(), 4);
+        assert_eq!(ell[0].text, "Wait...");
+        assert_eq!(ell[1].text, "what?!");
+        assert_eq!(ell[2].text, "\"Hi!\"");
+        assert_eq!(ell[3].text, "Then left.");
+
+        let emoji = split_units("😀 First. 🎉 Second");
+        assert_eq!(emoji.len(), 2);
+        assert_eq!(emoji[0].text, "😀 First.");
+        assert_eq!(emoji[0].start_utf16, 0);
+        assert_eq!(emoji[0].end_utf16, "😀 First.".encode_utf16().count());
+        assert!(emoji[0].complete);
+        assert_eq!(emoji[1].text, "🎉 Second");
+        assert_eq!(emoji[1].start_utf16, "😀 First. ".encode_utf16().count());
+        assert_eq!(
+            emoji[1].end_utf16,
+            "😀 First. 🎉 Second".encode_utf16().count()
+        );
+        assert!(!emoji[1].complete);
+
+        let crlf = split_units("Line one\r\nLine two");
+        assert_eq!(crlf.len(), 2);
+        assert_eq!(crlf[0].text, "Line one");
+        assert!(crlf[0].complete);
+        assert_eq!(crlf[1].text, "Line two");
+        assert!(!crlf[1].complete);
     }
 
     #[test]

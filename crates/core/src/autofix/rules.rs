@@ -120,6 +120,8 @@ pub enum AutoStatus {
         /// Failure category.
         kind: ApiFailure,
     },
+    /// Hourly cloud auto-mode budget exhausted; local checks continue.
+    ApiBudget,
 }
 
 impl AutoStatus {
@@ -150,6 +152,7 @@ impl AutoStatus {
                 ApiFailure::InsecureUrl => format!("{provider} address not allowed"),
                 ApiFailure::Other => format!("{provider} error"),
             },
+            Self::ApiBudget => "API limit reached · local checks only".to_string(),
         }
     }
 

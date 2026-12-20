@@ -13,9 +13,6 @@ pub const SHORT_PAUSE: Duration = Duration::from_millis(700);
 /// Prepare pause after typing stops (starts the fix request quietly in the background).
 pub const PREPARE_PAUSE: Duration = Duration::from_millis(1_500);
 
-/// Shorter pause when the text just before the caret ends a sentence.
-pub const SENTENCE_END_PAUSE: Duration = Duration::from_millis(450);
-
 /// What the poller learned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseEvent {

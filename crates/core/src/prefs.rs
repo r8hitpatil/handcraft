@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::autofix::AppRules;
+use crate::autofix::{
+    AppRules, DEFAULT_API_CHECKS_PER_HOUR, MAX_API_CHECKS_PER_HOUR, MIN_API_CHECKS_PER_HOUR,
+};
 use crate::settings::{SettingsError, SettingsStore};
 
 const K_AUTO: &str = "auto.enabled";
@@ -16,6 +18,8 @@ const K_LOADING_OPACITY: &str = "feedback.loading_opacity";
 const K_PREVIEW_CHANGES: &str = "feedback.preview_changes";
 const K_PREVIEW_MS: &str = "feedback.preview_ms";
 const K_API_OPT_IN: &str = "auto.api_opt_in";
+const K_API_MODE: &str = "auto.api_mode";
+const K_API_CHECKS_PER_HOUR: &str = "auto.api_checks_per_hour";
 const K_API_ALL: &str = "auto.api_all_apps";
 const K_API_ALLOWED: &str = "auto.api_allowed";
 const K_BLOCKED: &str = "auto.blocked";
@@ -32,6 +36,34 @@ const K_STORAGE_LIMIT_MB: &str = "storage.limit_mb";
 const K_CLEAN_ONLY_MARKED: &str = "storage.clean_only_marked";
 const K_HISTORY_MAX_DAYS: &str = "storage.history_max_days";
 const K_POS_PREFIX: &str = "pill.pos.";
+
+/// Policy mode for cloud auto-mode checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApiMode {
+    /// Send every dirty complete unit to the cloud engine (default).
+    #[default]
+    Smart,
+    /// Only call the cloud engine when Tier-0 local checks find an issue.
+    Economy,
+}
+
+impl ApiMode {
+    /// Stable settings value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smart => "smart",
+            Self::Economy => "economy",
+        }
+    }
+
+    /// Parses a settings value, defaulting to [`ApiMode::Smart`].
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("economy") => Self::Economy,
+            _ => Self::Smart,
+        }
+    }
+}
 
 /// Default sound volume on a 0-100 scale.
 pub const DEFAULT_VOLUME: u8 = 50;
@@ -144,6 +176,10 @@ pub struct Prefs {
     pub preview_ms: u16,
     /// The person agreed that auto mode may send sentences to their API provider.
     pub api_auto_opt_in: bool,
+    /// Cloud auto-mode check policy (`Smart` or `Economy`).
+    pub api_mode: ApiMode,
+    /// Rolling-hour cap on automatic cloud checks (20..=600).
+    pub api_checks_per_hour: u16,
     /// Per-app rules.
     pub rules: AppRules,
     /// Play sounds.
@@ -184,6 +220,8 @@ impl Default for Prefs {
             preview_changes: true,
             preview_ms: 400,
             api_auto_opt_in: false,
+            api_mode: ApiMode::default(),
+            api_checks_per_hour: DEFAULT_API_CHECKS_PER_HOUR,
             rules: AppRules::default(),
             sound_enabled: true,
             ui_sounds: true,
@@ -268,6 +306,14 @@ impl PrefsStore {
                 .and_then(|v| v.parse::<u16>().ok())
                 .map_or(d.preview_ms, |v| v.min(1_500)),
             api_auto_opt_in: parse_bool(self.settings.get(K_API_OPT_IN)?, d.api_auto_opt_in),
+            api_mode: ApiMode::parse(self.settings.get(K_API_MODE)?.as_deref()),
+            api_checks_per_hour: self
+                .settings
+                .get(K_API_CHECKS_PER_HOUR)?
+                .and_then(|v| v.parse::<u16>().ok())
+                .map_or(d.api_checks_per_hour, |v| {
+                    v.clamp(MIN_API_CHECKS_PER_HOUR, MAX_API_CHECKS_PER_HOUR)
+                }),
             rules: AppRules {
                 blocked: AppRules::parse_list(&self.settings.get(K_BLOCKED)?.unwrap_or_default()),
                 api_allowed: AppRules::parse_list(
@@ -350,6 +396,13 @@ impl PrefsStore {
             .set(K_PREVIEW_MS, &p.preview_ms.min(1_500).to_string())?;
         self.settings
             .set(K_API_OPT_IN, bool_str(p.api_auto_opt_in))?;
+        self.settings.set(K_API_MODE, p.api_mode.as_str())?;
+        self.settings.set(
+            K_API_CHECKS_PER_HOUR,
+            &p.api_checks_per_hour
+                .clamp(MIN_API_CHECKS_PER_HOUR, MAX_API_CHECKS_PER_HOUR)
+                .to_string(),
+        )?;
         self.settings
             .set(K_API_ALL, bool_str(p.rules.api_all_apps))?;
         self.settings
@@ -430,6 +483,8 @@ mod tests {
         let p = store().load().expect("load");
         assert!(p.auto_enabled);
         assert!(!p.api_auto_opt_in, "API auto mode is opt-in");
+        assert_eq!(p.api_mode, ApiMode::Smart);
+        assert_eq!(p.api_checks_per_hour, DEFAULT_API_CHECKS_PER_HOUR);
         assert!(!p.rules.api_all_apps);
         assert!(p.sound_enabled);
         assert!(!p.pill_hidden);
@@ -442,6 +497,8 @@ mod tests {
         let p = Prefs {
             auto_enabled: false,
             api_auto_opt_in: true,
+            api_mode: ApiMode::Economy,
+            api_checks_per_hour: 240,
             rules: AppRules {
                 blocked: vec!["code.exe".into()],
                 api_allowed: vec!["notepad.exe".into()],
