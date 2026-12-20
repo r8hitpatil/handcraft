@@ -93,6 +93,45 @@ impl Readiness {
     }
 }
 
+/// Why [`toggle_target`] refused to switch engines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToggleRefusal {
+    /// No API settings or key is configured.
+    NoApi,
+    /// No local model is installed.
+    NoLocal,
+    /// Neither an API nor a local model is available.
+    NothingAvailable,
+}
+
+/// Decides which engine to switch to on a user toggle, or why switching is refused.
+pub fn toggle_target(
+    current: EngineChoice,
+    local_available: bool,
+    api_available: bool,
+) -> Result<EngineChoice, ToggleRefusal> {
+    match current {
+        EngineChoice::Local => {
+            if api_available {
+                Ok(EngineChoice::Api)
+            } else if local_available {
+                Err(ToggleRefusal::NoApi)
+            } else {
+                Err(ToggleRefusal::NothingAvailable)
+            }
+        }
+        EngineChoice::Api => {
+            if local_available {
+                Ok(EngineChoice::Local)
+            } else if api_available {
+                Err(ToggleRefusal::NoLocal)
+            } else {
+                Err(ToggleRefusal::NothingAvailable)
+            }
+        }
+    }
+}
+
 /// Non-secret API settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiSettings {
@@ -355,5 +394,80 @@ mod tests {
         assert!(vault.get("handcraft.api.key.gemini").expect("v").is_none());
         assert_eq!(s.choice().expect("c"), EngineChoice::Local);
         assert!(s.api_config().expect("cfg").is_none());
+    }
+
+    #[test]
+    fn toggle_target_covers_all_combinations() {
+        assert_eq!(
+            toggle_target(EngineChoice::Local, true, true),
+            Ok(EngineChoice::Api)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Local, false, true),
+            Ok(EngineChoice::Api)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Local, true, false),
+            Err(ToggleRefusal::NoApi)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Local, false, false),
+            Err(ToggleRefusal::NothingAvailable)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Api, true, true),
+            Ok(EngineChoice::Local)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Api, true, false),
+            Ok(EngineChoice::Local)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Api, false, true),
+            Err(ToggleRefusal::NoLocal)
+        );
+        assert_eq!(
+            toggle_target(EngineChoice::Api, false, false),
+            Err(ToggleRefusal::NothingAvailable)
+        );
+    }
+
+    #[test]
+    fn toggling_to_local_and_back_preserves_api_key_and_settings() {
+        let (s, _, vault) = store();
+        let api = ApiSettings {
+            provider: ApiProvider::OpenAi,
+            model: "gpt-4o-mini".into(),
+            base_url: None,
+        };
+        s.save_api(&api, TEST_KEY).expect("save");
+        s.set_choice(EngineChoice::Api).expect("api");
+        assert_eq!(
+            s.readiness(Some("qwen")).expect("r"),
+            Readiness::Api { provider: "OpenAI" }
+        );
+
+        s.set_choice(EngineChoice::Local).expect("local");
+        assert_eq!(
+            s.readiness(Some("qwen")).expect("r"),
+            Readiness::Local {
+                model_id: "qwen".into()
+            }
+        );
+        assert!(vault.get("handcraft.api.key.openai").expect("v").is_some());
+        assert!(s.api_config().expect("cfg").is_some());
+
+        s.set_choice(EngineChoice::Api).expect("api again");
+        assert_eq!(
+            s.readiness(Some("qwen")).expect("r"),
+            Readiness::Api { provider: "OpenAI" }
+        );
+        assert_eq!(
+            s.api_key(ApiProvider::OpenAi)
+                .expect("k")
+                .expect("some")
+                .as_str(),
+            TEST_KEY
+        );
     }
 }
