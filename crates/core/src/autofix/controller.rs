@@ -120,6 +120,30 @@ struct Inner {
     prepared: Option<Prepared>,
     last_edit: Option<LastEdit>,
     nudged_setup: bool,
+    /// Generation whose pause check is running, so the settle and the long pause of one
+    /// burst never send the same text twice.
+    checking_generation: Option<u64>,
+}
+
+/// Clears [`Inner::checking_generation`] when a pause check ends, however it ends.
+struct CheckClaim<'a> {
+    controller: &'a AutoFixController,
+    generation: u64,
+}
+
+impl Drop for CheckClaim<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.controller.lock();
+        if inner.checking_generation == Some(self.generation) {
+            inner.checking_generation = None;
+        }
+    }
+}
+
+/// Whether the text just before the caret ends a sentence (the person just finished one).
+fn caret_ends_sentence(snapshot: &FieldSnapshot) -> bool {
+    slice_utf16(snapshot.paragraph.expose(), 0, snapshot.caret_utf16)
+        .is_some_and(|before| trigger::ends_with_sentence_boundary(&before))
 }
 
 /// Runs auto mode.
@@ -221,6 +245,19 @@ impl AutoFixController {
         if let Some(id) = active {
             self.deps.assist.cancel(id);
         }
+    }
+
+    /// Marks a pause check as running for `generation`, unless one already is.
+    fn claim_check(&self, generation: u64) -> Option<CheckClaim<'_>> {
+        let mut inner = self.lock();
+        if inner.checking_generation == Some(generation) {
+            return None;
+        }
+        inner.checking_generation = Some(generation);
+        Some(CheckClaim {
+            controller: self,
+            generation,
+        })
     }
 
     fn superseded(&self, generation: u64) -> bool {
@@ -411,6 +448,16 @@ impl AutoFixController {
         self.on_pause_at(user_pause).await;
     }
 
+    /// Called at the settle pause. Only a cloud engine acts on it, and only when the person
+    /// just finished a sentence; local mode waits for `prepare` and the long pause.
+    pub async fn on_settle_at(self: &Arc<Self>, idle: Duration) {
+        if !(self.deps.readiness)().is_cloud() {
+            self.skip("settle_local");
+            return;
+        }
+        self.on_pause_at(idle).await;
+    }
+
     /// Checks dirty units using the observed `idle` duration.
     pub async fn on_pause_at(self: &Arc<Self>, idle: Duration) {
         let started = Instant::now();
@@ -420,6 +467,10 @@ impl AutoFixController {
             self.skip("disabled");
             return;
         }
+        let Some(_claim) = self.claim_check(generation) else {
+            self.skip("check_in_flight");
+            return;
+        };
 
         // 1. Read the field silently (reusing FieldView if generation is unchanged).
         let snap_started = Instant::now();
@@ -496,7 +547,7 @@ impl AutoFixController {
             is_prepare: false,
             idle,
             user_pause,
-            ended_sentence: trigger::ends_with_sentence_boundary(&span.text),
+            ended_sentence: caret_ends_sentence(&snapshot),
             has_dirty_complete_unit: true,
             unit_words: span.text.split_whitespace().count(),
             unit_chars: span.text.chars().count(),
