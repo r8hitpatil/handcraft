@@ -225,6 +225,10 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
                 let s = Arc::clone(&state);
                 tokio::spawn(async move { refresh_underlines(s).await });
             }
+            PauseEvent::Settle => {
+                let c = Arc::clone(&controller);
+                tokio::spawn(async move { c.on_settle_at(idle_dur).await });
+            }
             PauseEvent::Prepare => {
                 let c = Arc::clone(&controller);
                 tokio::spawn(async move { c.prepare().await });
