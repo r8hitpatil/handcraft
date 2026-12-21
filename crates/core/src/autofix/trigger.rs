@@ -41,7 +41,7 @@ pub struct TriggerInput {
     pub idle: Duration,
     /// User's configured pause duration.
     pub user_pause: Duration,
-    /// Whether the last non-space character ended a sentence (`.`, `!`, `?`, `…`, or newline).
+    /// Whether the text before the caret ends a sentence (`.`, `!`, `?`, `…`, or newline).
     pub ended_sentence: bool,
     /// Whether there is at least one unchecked/dirty complete unit (or changed text).
     pub has_dirty_complete_unit: bool,
