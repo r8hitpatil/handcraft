@@ -4,10 +4,30 @@ import { NeonButton } from "../components/buttons.slint";
 import { GlassPanel, NeonToggle, NeonSlider, NeonComboBox, NeonInput } from "../components/glass.slint";
 import { FeedbackIndicator } from "../components/feedback/indicator.slint";
 
+export struct HotkeyRowItem {
+    id: string,
+    name: string,
+    binding-label: string,
+    status-label: string,
+    note: string,
+    is-amber: bool,
+    is-error: bool,
+    is-recording: bool,
+    swap-label: string,
+    suggestion-1: string,
+    suggestion-2: string,
+}
+
 export component SettingsPage inherits Rectangle {
     in-out property <bool> run-on-startup: false;
     in property <string> app-version: "0.1.0";
     in property <string> hotkey-label: "Ctrl+Alt+Space";
+    in property <string> hotkey-engine-label: "Ctrl+Alt+E";
+    in property <string> hotkey-pause-label: "Ctrl+Alt+P";
+    in property <string> hotkey-pill-label: "Ctrl+Alt+H";
+    in property <string> hotkey-undo-label: "Ctrl+Alt+Z";
+    in property <[HotkeyRowItem]> hotkey-rows: [];
+    in property <bool> recording-hotkey: false;
     in-out property <int> api-provider-index: 0;
     in-out property <string> api-base-url: "";
     in-out property <string> api-key: "";
@@ -58,11 +78,21 @@ export component SettingsPage inherits Rectangle {
     callback update-model(int, string, string);
     callback disconnect-api();
     callback recommend-local-via-api();
+    callback hotkey-edit(string);
+    callback hotkey-cancel();
+    callback hotkey-clear(string);
+    callback hotkey-reset(string);
+    callback hotkey-reset-all();
+    callback hotkey-swap(string);
+    callback hotkey-apply-suggestion(string, string);
 
     background: transparent;
 
     FocusScope {
         key-pressed(event) => {
+            if (root.recording-hotkey) {
+                return accept;
+            }
             if (event.modifiers.control && (event.text == "s" || event.text == "S") && root.dirty) {
                 root.save-clicked();
                 return accept;
@@ -216,7 +246,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 Text {
-                    text: "Ctrl+Alt+E switches between API and Local";
+                    text: root.hotkey-engine-label + " switches between API and Local";
                     font-family: Palette.font-ui;
                     font-size: Type.caption;
                     color: Palette.ink-2;
@@ -300,7 +330,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 Text {
-                    text: "Tip: press Ctrl+Alt+P to pause auto mode in the app you are typing in.";
+                    text: "Tip: press " + root.hotkey-pause-label + " to pause auto mode in the app you are typing in.";
                     font-family: Palette.font-ui;
                     font-size: Type.caption;
                     color: Palette.ink-2;
@@ -534,7 +564,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 NeonToggle {
-                    text: "Hide the pill when nothing is happening (Ctrl+Alt+H)";
+                    text: "Hide the pill when nothing is happening (" + root.hotkey-pill-label + ")";
                     checked <=> root.pill-hidden;
                     toggled => { root.dirty = true; }
                 }
@@ -595,7 +625,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 Text {
-                    text: "Ctrl+Alt+Z undoes the last automatic fix. Ctrl+Z in the app works too.";
+                    text: root.hotkey-undo-label + " undoes the last automatic fix. Ctrl+Z in the app works too.";
                     font-family: Palette.font-ui;
                     font-size: Type.caption;
                     color: Palette.ink-2;
@@ -713,7 +743,7 @@ export component SettingsPage inherits Rectangle {
             }
         }
 
-        // Hotkey section
+        // Hotkeys section
         GlassPanel {
             vertical-stretch: 0;
             background: Palette.stone-800;
@@ -721,46 +751,168 @@ export component SettingsPage inherits Rectangle {
             border-width: 1px;
             border-color: Palette.stone-700;
 
-            HorizontalLayout {
+            VerticalLayout {
                 padding: Space.s16;
                 spacing: Space.s12;
-                alignment: space-between;
 
-                VerticalLayout {
-                    spacing: Space.s4;
+                HorizontalLayout {
+                    alignment: space-between;
                     Text {
-                        text: "Global Hotkey";
+                        text: "Hotkeys";
                         font-family: Palette.font-ui;
                         font-size: Type.heading;
                         font-weight: 600;
                         color: Palette.ink-1;
+                        vertical-alignment: center;
                     }
-                    Text {
-                        text: "Open Handcraft popup from any text box";
-                        font-family: Palette.font-ui;
-                        font-size: Type.caption;
-                        color: Palette.ink-2;
+                    NeonButton {
+                        text: "Reset all";
+                        kind: "secondary";
+                        clicked => {
+                            root.hotkey-reset-all();
+                        }
                     }
                 }
 
-                Rectangle {
-                    background: Palette.stone-900;
-                    border-radius: Palette.r-sm;
-                    border-width: 1px;
-                    border-color: Palette.stone-700;
+                Text {
+                    text: "Changes apply immediately and are saved automatically. Press Esc while recording to cancel.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
+                }
+
+                for row in root.hotkey-rows: VerticalLayout {
+                    spacing: Space.s4;
+
                     HorizontalLayout {
-                        padding-left: Space.s12;
-                        padding-right: Space.s12;
-                        padding-top: Space.s4;
-                        padding-bottom: Space.s4;
-                        Text {
-                            text: root.hotkey-label;
+                        spacing: Space.s8;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: row.name;
+                                font-family: Palette.font-ui;
+                                font-size: Type.body;
+                                font-weight: 500;
+                                color: Palette.ink-1;
+                            }
+                            Text {
+                                text: row.status-label;
+                                font-family: Palette.font-ui;
+                                font-size: Type.caption;
+                                color: row.is-error ? Palette.warn : Palette.ink-2;
+                            }
+                        }
+
+                        Rectangle {
+                            min-width: 140px;
+                            background: row.is-recording ? Palette.stone-700 : Palette.stone-900;
+                            border-radius: Palette.r-sm;
+                            border-width: 1px;
+                            border-color: row.is-recording ? Palette.signal : row.is-error ? Palette.warn : Palette.stone-700;
+                            HorizontalLayout {
+                                padding-left: Space.s12;
+                                padding-right: Space.s12;
+                                padding-top: Space.s4;
+                                padding-bottom: Space.s4;
+                                Text {
+                                    text: row.binding-label;
+                                    font-family: Palette.font-ui;
+                                    font-size: Type.body;
+                                    font-weight: 600;
+                                    color: row.is-recording ? Palette.ink-1 : Palette.signal;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        NeonButton {
+                            text: row.is-recording ? "Cancel" : "Edit";
+                            kind: row.is-recording ? "secondary" : "primary";
+                            clicked => {
+                                if (row.is-recording) {
+                                    root.hotkey-cancel();
+                                } else {
+                                    root.hotkey-edit(row.id);
+                                }
+                            }
+                        }
+
+                        NeonButton {
+                            text: "Clear";
+                            kind: "quiet";
+                            clicked => {
+                                root.hotkey-clear(row.id);
+                            }
+                        }
+
+                        NeonButton {
+                            text: "Reset";
+                            kind: "quiet";
+                            clicked => {
+                                root.hotkey-reset(row.id);
+                            }
+                        }
+                    }
+
+                    if row.note != "" || row.swap-label != "" || row.suggestion-1 != "": HorizontalLayout {
+                        spacing: Space.s8;
+                        alignment: start;
+
+                        if row.note != "": Text {
+                            text: row.note;
                             font-family: Palette.font-ui;
-                            font-size: Type.body;
-                            font-weight: 600;
-                            color: Palette.signal;
+                            font-size: Type.caption;
+                            color: row.is-error ? Palette.warn : row.is-amber ? #f59e0b : Palette.ink-2;
                             vertical-alignment: center;
                         }
+
+                        if row.swap-label != "": NeonButton {
+                            text: row.swap-label;
+                            kind: "secondary";
+                            clicked => {
+                                root.hotkey-swap(row.id);
+                            }
+                        }
+
+                        if row.suggestion-1 != "": NeonButton {
+                            text: "Use " + row.suggestion-1;
+                            kind: "secondary";
+                            clicked => {
+                                root.hotkey-apply-suggestion(row.id, row.suggestion-1);
+                            }
+                        }
+
+                        if row.suggestion-2 != "": NeonButton {
+                            text: "Use " + row.suggestion-2;
+                            kind: "secondary";
+                            clicked => {
+                                root.hotkey-apply-suggestion(row.id, row.suggestion-2);
+                            }
+                        }
+                    }
+                }
+
+                // Read-only contextual shortcut
+                HorizontalLayout {
+                    padding-top: Space.s4;
+                    alignment: space-between;
+                    Text {
+                        text: "Accept suggestion: Tab";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Read-only (active only while a suggestion is shown)";
+                        font-family: Palette.font-ui;
+                        font-size: Type.caption;
+                        color: Palette.ink-2;
+                        vertical-alignment: center;
                     }
                 }
             }
