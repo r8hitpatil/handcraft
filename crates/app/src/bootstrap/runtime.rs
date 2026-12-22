@@ -236,6 +236,32 @@ pub enum AppCommand {
     TogglePill,
     /// Save preferences edited in Settings.
     SavePrefs(Box<handcraft_core::prefs::Prefs>),
+    /// Persist one hotkey binding; roll back to `rollback` on failure.
+    SaveHotkey {
+        action: handcraft_core::hotkeys::HotkeyAction,
+        binding: Option<handcraft_core::hotkeys::Binding>,
+        rollback: Option<handcraft_core::hotkeys::Binding>,
+    },
+    /// Persist a swap of two hotkey bindings; roll back on failure.
+    SaveHotkeySwap {
+        a: handcraft_core::hotkeys::HotkeyAction,
+        b: handcraft_core::hotkeys::HotkeyAction,
+        new_a: Option<handcraft_core::hotkeys::Binding>,
+        new_b: Option<handcraft_core::hotkeys::Binding>,
+        old_a: Option<handcraft_core::hotkeys::Binding>,
+        old_b: Option<handcraft_core::hotkeys::Binding>,
+    },
+    /// Persist all hotkey bindings after Reset all; roll back on failure.
+    SaveAllHotkeys {
+        bindings: Vec<(
+            handcraft_core::hotkeys::HotkeyAction,
+            Option<handcraft_core::hotkeys::Binding>,
+        )>,
+        old_bindings: Vec<(
+            handcraft_core::hotkeys::HotkeyAction,
+            Option<handcraft_core::hotkeys::Binding>,
+        )>,
+    },
     /// Turn auto mode on from the pill's "Auto ○" chip.
     EnableAutoMode,
     /// Look up the recommended model for the setup card.
