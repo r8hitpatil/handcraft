@@ -34,7 +34,7 @@ export component PillWindow inherits Window {
     default-font-family: Palette.font-ui;
     default-font-size: 12px;
 
-    // "idle" | "typing" | "countdown" | "working" | "done" | "suggest" | "autooff" | "setup" | "info" | "error"
+    // "idle" | "typing" | "countdown" | "working" | "done" | "suggest" | "autooff" | "paused" | "setup" | "info" | "on" | "off" | "error"
     in property <string> mode: "idle";
     in property <float> progress: 0.0;
     in property <string> label: "";
@@ -76,7 +76,7 @@ export component PillWindow inherits Window {
         // At rest the thread sits on a faint glass capsule so it reads on light and dark pages.
         background: root.compact ? Palette.glass.with-alpha(0.55) : Palette.glass;
         border-width: root.compact ? 0px : 1px;
-        border-color: Palette.glass-edge;
+        border-color: root.mode == "on" ? #22c55e : root.mode == "off" ? #f59e0b : Palette.glass-edge;
         opacity: root.dimmed ? 0.35 : 1.0;
         clip: true;
         accessible-role: AccessibleRole.button;
@@ -138,12 +138,56 @@ export component PillWindow inherits Window {
             vertical-alignment: center;
         }
 
+        // Paused-here chip (clicking resumes the app).
+        if root.mode == "paused": Text {
+            text: "Paused here";
+            color: Palette.warn;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
         // Content appears after the container has settled.
-        if !root.compact && root.mode != "typing" && root.mode != "countdown" && root.mode != "autooff": HorizontalLayout {
+        if !root.compact && root.mode != "typing" && root.mode != "countdown" && root.mode != "autooff" && root.mode != "paused": HorizontalLayout {
             padding-left: root.mode == "working" && !body.has-hover ? 0px : 10px;
             padding-right: root.mode == "working" && !body.has-hover ? 0px : 8px;
             spacing: 6px;
             alignment: root.mode == "working" && !body.has-hover ? center : start;
+
+            if root.mode == "on": Rectangle {
+                width: 16px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: #22c55e;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    x: 3px;
+                    y: 3px;
+                    stroke: #ffffff;
+                    stroke-width: 1.8px;
+                    commands: "M 1.5 5.5 L 4 8 L 8.5 2.5";
+                }
+            }
+
+            if root.mode == "off": Rectangle {
+                width: 16px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: #f59e0b;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    x: 3px;
+                    y: 3px;
+                    stroke: #1f2937;
+                    stroke-width: 1.8px;
+                    commands: "M 2 2 L 8 8 M 8 2 L 2 8";
+                }
+            }
 
             if root.mode == "working": RainbowRing {
                 y: (parent.height - self.height) / 2;
@@ -175,9 +219,9 @@ export component PillWindow inherits Window {
 
             if root.mode != "working" || body.has-hover: Text {
                 text: root.mode == "idle" ? root.hover-label : root.mode == "working" ? "Checking…" : root.label;
-                color: root.mode == "error" ? Palette.warn : Palette.ink-glass-1;
-                font-size: 12px;
-                font-weight: 500;
+                color: root.mode == "error" ? Palette.warn : root.mode == "on" ? #86efac : root.mode == "off" ? #fcd34d : Palette.ink-glass-1;
+                font-size: root.mode == "on" || root.mode == "off" ? 13px : 12px;
+                font-weight: root.mode == "on" || root.mode == "off" ? 600 : 500;
                 vertical-alignment: center;
                 overflow: elide;
             }
