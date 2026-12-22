@@ -4,7 +4,7 @@ import { GlassPanel, SpaceBackdrop, NeonTabBar } from "components/glass.slint";
 import { ModelsPage, ModelRowItem } from "pages/models.slint";
 import { CachePage, CacheEntryItem } from "pages/cache.slint";
 import { HistoryPage, HistoryEntryItem, HistoryDiffToken } from "pages/history.slint";
-import { SettingsPage } from "pages/settings.slint";
+import { SettingsPage, HotkeyRowItem } from "pages/settings.slint";
 import { SetupWizardPage } from "pages/setup.slint";
 import { ToastMessage, ToastOverlay } from "components/toast.slint";
 export { AppTray } from "tray.slint";
@@ -14,7 +14,7 @@ export { StitchWindow } from "components/stitch.slint";
 export { UnderlineWindow, UnderlineItem } from "underline.slint";
 export { SetupWindow } from "components/setup.slint";
 export { Accent, SoundFx } from "theme.slint";
-export { ModelRowItem, CacheEntryItem, HistoryEntryItem, HistoryDiffToken }
+export { ModelRowItem, CacheEntryItem, HistoryEntryItem, HistoryDiffToken, HotkeyRowItem }
 
 export component MainWindow inherits Window {
     in-out property <string> active-tab: "models"; // "models", "cache", "history", "settings", "setup"
@@ -75,6 +75,20 @@ export component MainWindow inherits Window {
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
     callback update-model(int, string, string);
+    in property <string> hotkey-label: "Ctrl+Alt+Space";
+    in property <string> hotkey-engine-label: "Ctrl+Alt+E";
+    in property <string> hotkey-pause-label: "Ctrl+Alt+P";
+    in property <string> hotkey-pill-label: "Ctrl+Alt+H";
+    in property <string> hotkey-undo-label: "Ctrl+Alt+Z";
+    in property <[HotkeyRowItem]> hotkey-rows: [];
+    in property <bool> recording-hotkey: false;
+    callback hotkey-edit(string);
+    callback hotkey-cancel();
+    callback hotkey-clear(string);
+    callback hotkey-reset(string);
+    callback hotkey-reset-all();
+    callback hotkey-swap(string);
+    callback hotkey-apply-suggestion(string, string);
     callback disconnect-api();
     callback recommend-local-via-api();
 
@@ -314,6 +328,20 @@ export component MainWindow inherits Window {
             recommend-local-via-api() => {
                 root.recommend-local-via-api();
             }
+            hotkey-label: root.hotkey-label;
+            hotkey-engine-label: root.hotkey-engine-label;
+            hotkey-pause-label: root.hotkey-pause-label;
+            hotkey-pill-label: root.hotkey-pill-label;
+            hotkey-undo-label: root.hotkey-undo-label;
+            hotkey-rows: root.hotkey-rows;
+            recording-hotkey: root.recording-hotkey;
+            hotkey-edit(id) => { root.hotkey-edit(id); }
+            hotkey-cancel() => { root.hotkey-cancel(); }
+            hotkey-clear(id) => { root.hotkey-clear(id); }
+            hotkey-reset(id) => { root.hotkey-reset(id); }
+            hotkey-reset-all() => { root.hotkey-reset-all(); }
+            hotkey-swap(id) => { root.hotkey-swap(id); }
+            hotkey-apply-suggestion(id, key) => { root.hotkey-apply-suggestion(id, key); }
             run-setup-again() => {
                 root.run-setup-again();
             }
