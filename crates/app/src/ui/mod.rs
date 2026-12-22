@@ -19,17 +19,21 @@ use std::time::Instant;
 
 use handcraft_core::inference::EngineStatus;
 use handcraft_core::sound::{Cue, cached_ui_wav};
-use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::{KeyCode, PhysicalKey};
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::{CloseRequestResponse, ComponentHandle, Weak};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, VecModel, Weak};
 
 use crate::bootstrap::runtime::{AppCommand, BackgroundRuntime};
 use crate::bootstrap::state::AppState;
-use crate::hotkey::register_global_hotkey;
+use crate::hotkey::{
+    self, ApplyOutcome, Binding, HotkeyAction, HotkeyHandle, register_global_hotkey,
+};
 use crate::ui::toast::{ToastKind, show_toast};
 use crate::{
-    AppTray, MainWindow, PillWindow, PopupWindow, SetupWindow, SoundFx, StitchWindow,
-    UnderlineWindow,
+    AppTray, HotkeyRowItem, MainWindow, PillWindow, PopupWindow, SetupWindow, SoundFx,
+    StitchWindow, UnderlineWindow,
 };
 
 /// Shared handle allowing background tasks to update the system tray status line.
@@ -74,6 +78,24 @@ impl TraySlot {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(tray) = weak.upgrade() {
                 tray.set_status_line(line.into());
+            }
+        });
+    }
+
+    /// Updates the tray's "Auto mode: On/Off" item.
+    pub fn update_auto_enabled(&self, enabled: bool) {
+        let guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(tray) = guard.as_ref() else {
+            return;
+        };
+        let weak = tray.weak.clone();
+        // Intentionally ignore: UI event loop may have already exited during shutdown.
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(tray) = weak.upgrade() {
+                tray.set_auto_enabled(enabled);
             }
         });
     }
@@ -238,15 +260,111 @@ pub fn dispatch_command(
                     crate::hotkey::set_accept_shortcut(on);
                 });
             }
-            AppCommand::PauseCurrentApp => auto::handle_pause_current_app(state).await,
+            AppCommand::PauseCurrentApp => auto::handle_pause_current_app(state, main_weak).await,
             AppCommand::ToggleEngine => auto::handle_toggle_engine(state, main_weak).await,
-            AppCommand::ToggleAuto => auto::handle_toggle_auto(state, main_weak).await,
+            AppCommand::ToggleAuto => {
+                auto::handle_toggle_auto(Arc::clone(&state), main_weak).await;
+                tray_slot.update_auto_enabled(state.prefs_now().auto_enabled);
+            }
             AppCommand::TogglePill => auto::handle_toggle_pill(state, main_weak).await,
             AppCommand::SavePrefs(prefs) => {
+                let enabled = prefs.auto_enabled;
                 auto::handle_save_prefs(Arc::clone(&state), *prefs).await;
                 auto::push_storage_status(&state, &main_weak);
+                tray_slot.update_auto_enabled(enabled);
             }
-            AppCommand::EnableAutoMode => auto::handle_enable_auto_mode(state, main_weak).await,
+            AppCommand::SaveHotkey {
+                action,
+                binding,
+                rollback,
+            } => {
+                let settings = Arc::clone(&state.settings);
+                let b_save = binding.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    handcraft_core::hotkeys::save_binding(
+                        settings.as_ref(),
+                        action,
+                        b_save.as_ref(),
+                    )
+                })
+                .await;
+                let failed = !matches!(res, Ok(Ok(())));
+                if failed {
+                    tracing::warn!(action = action.id(), "failed to save hotkey; rolling back");
+                    let weak = main_weak.clone();
+                    // Intentionally ignore: event loop may have exited.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        hotkey::rollback_binding(action, rollback);
+                        if let Some(win) = weak.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                    });
+                }
+            }
+            AppCommand::SaveHotkeySwap {
+                a,
+                b,
+                new_a,
+                new_b,
+                old_a,
+                old_b,
+            } => {
+                let settings = Arc::clone(&state.settings);
+                let res = tokio::task::spawn_blocking(move || {
+                    handcraft_core::hotkeys::save_binding(settings.as_ref(), a, new_a.as_ref())
+                        .and_then(|()| {
+                            handcraft_core::hotkeys::save_binding(
+                                settings.as_ref(),
+                                b,
+                                new_b.as_ref(),
+                            )
+                        })
+                })
+                .await;
+                if !matches!(res, Ok(Ok(()))) {
+                    tracing::warn!("failed to save swapped hotkeys; rolling back");
+                    let weak = main_weak.clone();
+                    // Intentionally ignore: event loop may have exited.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        hotkey::rollback_swap(a, b, old_a, old_b);
+                        if let Some(win) = weak.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                    });
+                }
+            }
+            AppCommand::SaveAllHotkeys {
+                bindings,
+                old_bindings,
+            } => {
+                let settings = Arc::clone(&state.settings);
+                let res = tokio::task::spawn_blocking(move || {
+                    for (action, binding) in bindings {
+                        handcraft_core::hotkeys::save_binding(
+                            settings.as_ref(),
+                            action,
+                            binding.as_ref(),
+                        )?;
+                    }
+                    Ok::<(), handcraft_core::settings::SettingsError>(())
+                })
+                .await;
+                if !matches!(res, Ok(Ok(()))) {
+                    tracing::warn!("failed to save reset hotkeys; rolling back");
+                    let weak = main_weak.clone();
+                    // Intentionally ignore: event loop may have exited.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        hotkey::rollback_all(old_bindings);
+                        if let Some(win) = weak.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                    });
+                }
+            }
+            AppCommand::EnableAutoMode => {
+                auto::handle_enable_auto_mode(Arc::clone(&state), main_weak).await;
+                tray_slot.update_auto_enabled(state.prefs_now().auto_enabled);
+            }
             AppCommand::PrepareSetupCard => auto::handle_prepare_setup(state).await,
             AppCommand::DownloadRecommended => {
                 auto::handle_download_recommended(state, main_weak).await;
@@ -363,20 +481,112 @@ pub fn run_gui(
         );
     }
 
-    let _hotkey = match register_global_hotkey(rt) {
-        Ok(handle) => Some(handle),
+    let _hotkey = match register_global_hotkey(rt, state.settings.as_ref()) {
+        Ok(handle) => {
+            if let Some(notice) = handle.failed_notice() {
+                pill::post_info(notice);
+            }
+            Some(handle)
+        }
         Err(err) => {
             tracing::warn!(error = %err, "global hotkey registration failed");
-            show_toast(&window.as_weak(), err, ToastKind::Error);
+            show_toast(&window.as_weak(), err.clone(), ToastKind::Error);
+            pill::post_info(err);
             None
         }
     };
+    push_hotkeys(&window);
+
+    // Capture physical key presses while recording a hotkey (Valorant-style, no hook).
+    {
+        let weak_hk = window.as_weak();
+        let rt_hk = Rc::clone(rt);
+        window
+            .window()
+            .on_winit_window_event(move |_winit_win, event| {
+                if !hotkey::is_recording() {
+                    return EventResult::Propagate;
+                }
+                match event {
+                    WindowEvent::ModifiersChanged(mods) => {
+                        let s = mods.state();
+                        hotkey::update_held_modifiers(
+                            s.control_key(),
+                            s.alt_key(),
+                            s.shift_key(),
+                            s.super_key(),
+                        );
+                        if let Some(win) = weak_hk.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                        EventResult::PreventDefault
+                    }
+                    WindowEvent::Focused(false) => {
+                        hotkey::cancel_recording(Some(
+                            "Nothing recorded. That shortcut may belong to another app."
+                                .to_string(),
+                        ));
+                        if let Some(win) = weak_hk.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                        EventResult::PreventDefault
+                    }
+                    WindowEvent::CloseRequested => {
+                        hotkey::cancel_recording(None);
+                        if let Some(win) = weak_hk.upgrade() {
+                            push_hotkeys(&win);
+                        }
+                        EventResult::Propagate
+                    }
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.state == ElementState::Pressed && !event.repeat =>
+                    {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            if code == KeyCode::Escape {
+                                hotkey::cancel_recording(None);
+                                if let Some(win) = weak_hk.upgrade() {
+                                    push_hotkeys(&win);
+                                }
+                                return EventResult::PreventDefault;
+                            }
+                            if hotkey::is_modifier_key(code) {
+                                return EventResult::PreventDefault;
+                            }
+                            if let Some(key_name) = hotkey::physical_key_to_name(code) {
+                                let (ctrl, alt, shift, win_mod) = hotkey::held_modifiers();
+                                let binding = Binding {
+                                    ctrl,
+                                    alt,
+                                    shift,
+                                    win: win_mod,
+                                    key: key_name,
+                                };
+                                if let Some(outcome) = hotkey::finish_recording(binding) {
+                                    handle_hotkey_outcome(outcome, &rt_hk);
+                                }
+                                if let Some(win) = weak_hk.upgrade() {
+                                    push_hotkeys(&win);
+                                }
+                            }
+                        }
+                        EventResult::PreventDefault
+                    }
+                    _ => EventResult::Propagate,
+                }
+            });
+    }
 
     let tray = match AppTray::new() {
         Ok(tray) => {
-            tray_slot.set(tray.as_weak(), _hotkey.is_some());
+            let failed_tray = _hotkey.as_ref().and_then(HotkeyHandle::failed_tray_status);
+            tray_slot.set(
+                tray.as_weak(),
+                _hotkey.as_ref().is_some_and(HotkeyHandle::any_active),
+            );
             if _hotkey.is_none() {
                 tray.set_status_line("Hotkey unavailable".into());
+            } else if let Some(msg) = failed_tray {
+                tray.set_status_line(msg.into());
             } else {
                 tray.set_status_line("Model unloaded".into());
             }
@@ -389,6 +599,9 @@ pub fn run_gui(
                     win.set_window_active(true);
                 }
             });
+            tray.set_auto_enabled(state.prefs_now().auto_enabled);
+            let rt_auto = Rc::clone(rt);
+            tray.on_toggle_auto(move || rt_auto.send(AppCommand::ToggleAuto));
             let rt_pill = Rc::clone(rt);
             tray.on_toggle_pill(move || rt_pill.send(AppCommand::TogglePill));
             tray.on_quit_app(|| {
@@ -412,7 +625,9 @@ pub fn run_gui(
 
     let weak_close = window.as_weak();
     window.window().on_close_requested(move || {
+        hotkey::cancel_recording(None);
         if let Some(win) = weak_close.upgrade() {
+            push_hotkeys(&win);
             win.set_window_active(false);
             // Intentionally ignore: hiding the window is best-effort on close request.
             let _ = win.hide();
@@ -1021,4 +1236,177 @@ fn wire_callbacks(
             rt.send(AppCommand::ImportGgufDialog);
         });
     }
+    {
+        let weak_main = window.as_weak();
+        window.on_hotkey_edit(move |id| {
+            if let Some(action) = action_from_id(id.as_str()) {
+                hotkey::begin_recording(action);
+                if let Some(win) = weak_main.upgrade() {
+                    push_hotkeys(&win);
+                }
+            }
+        });
+    }
+    {
+        let weak_main = window.as_weak();
+        window.on_hotkey_cancel(move || {
+            hotkey::cancel_recording(None);
+            if let Some(win) = weak_main.upgrade() {
+                push_hotkeys(&win);
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_hotkey_clear(move |id| {
+            if let Some(action) = action_from_id(id.as_str()) {
+                if let Some(outcome) = hotkey::apply_binding(action, None) {
+                    handle_hotkey_outcome(outcome, &rt);
+                }
+                if let Some(win) = weak_main.upgrade() {
+                    push_hotkeys(&win);
+                }
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_hotkey_reset(move |id| {
+            if let Some(action) = action_from_id(id.as_str()) {
+                if let Some(outcome) = hotkey::apply_binding(action, Some(action.default_binding()))
+                {
+                    handle_hotkey_outcome(outcome, &rt);
+                }
+                if let Some(win) = weak_main.upgrade() {
+                    push_hotkeys(&win);
+                }
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_hotkey_reset_all(move || {
+            if let Some((bindings, old_bindings)) = hotkey::reset_all_hotkeys() {
+                rt.send(AppCommand::SaveAllHotkeys {
+                    bindings,
+                    old_bindings,
+                });
+            }
+            if let Some(win) = weak_main.upgrade() {
+                push_hotkeys(&win);
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_hotkey_swap(move |id| {
+            if let Some(action) = action_from_id(id.as_str())
+                && let Some(row) = hotkey::snapshot_rows()
+                    .into_iter()
+                    .find(|r| r.action == action)
+                && let Some(other) = row.swap_target
+            {
+                if let Some(outcome) = hotkey::swap_bindings(action, other) {
+                    handle_hotkey_outcome(outcome, &rt);
+                }
+                if let Some(win) = weak_main.upgrade() {
+                    push_hotkeys(&win);
+                }
+            }
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak_main = window.as_weak();
+        window.on_hotkey_apply_suggestion(move |id, key_label| {
+            if let Some(action) = action_from_id(id.as_str())
+                && let Some(binding) = Binding::parse(key_label.as_str())
+            {
+                if let Some(outcome) = hotkey::apply_binding(action, Some(binding)) {
+                    handle_hotkey_outcome(outcome, &rt);
+                }
+                if let Some(win) = weak_main.upgrade() {
+                    push_hotkeys(&win);
+                }
+            }
+        });
+    }
+}
+
+fn action_from_id(id: &str) -> Option<HotkeyAction> {
+    HotkeyAction::ALL.into_iter().find(|a| a.id() == id)
+}
+
+fn handle_hotkey_outcome(outcome: ApplyOutcome, rt: &BackgroundRuntime) {
+    match outcome {
+        ApplyOutcome::Applied { action, old, new } => {
+            rt.send(AppCommand::SaveHotkey {
+                action,
+                binding: new,
+                rollback: old,
+            });
+        }
+        ApplyOutcome::Swapped {
+            a,
+            b,
+            old_a,
+            old_b,
+            new_a,
+            new_b,
+        } => {
+            rt.send(AppCommand::SaveHotkeySwap {
+                a,
+                b,
+                new_a,
+                new_b,
+                old_a,
+                old_b,
+            });
+        }
+        ApplyOutcome::Invalid { .. }
+        | ApplyOutcome::Duplicate { .. }
+        | ApplyOutcome::InUse { .. } => {}
+    }
+}
+
+fn push_hotkeys(win: &MainWindow) {
+    let rows = hotkey::snapshot_rows();
+    let recording = rows.iter().any(|r| r.is_recording);
+    let items: Vec<HotkeyRowItem> = rows
+        .into_iter()
+        .map(|r| HotkeyRowItem {
+            id: r.id.into(),
+            name: r.name.into(),
+            binding_label: r.binding_label.into(),
+            status_label: r.status.label().into(),
+            note: r.note.into(),
+            is_amber: r.is_amber_note,
+            is_error: r.is_error,
+            is_recording: r.is_recording,
+            swap_label: r.swap_label.into(),
+            suggestion_1: r
+                .suggestion_1
+                .as_ref()
+                .map(Binding::display_label)
+                .unwrap_or_default()
+                .into(),
+            suggestion_2: r
+                .suggestion_2
+                .as_ref()
+                .map(Binding::display_label)
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect();
+    win.set_hotkey_rows(ModelRc::new(VecModel::from(items)));
+    win.set_recording_hotkey(recording);
+    win.set_hotkey_label(hotkey::live_label(HotkeyAction::Popup).into());
+    win.set_hotkey_engine_label(hotkey::live_label(HotkeyAction::Engine).into());
+    win.set_hotkey_pause_label(hotkey::live_label(HotkeyAction::PauseApp).into());
+    win.set_hotkey_pill_label(hotkey::live_label(HotkeyAction::Pill).into());
+    win.set_hotkey_undo_label(hotkey::live_label(HotkeyAction::Undo).into());
 }
