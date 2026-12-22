@@ -19,14 +19,17 @@ A quiet writing companion for any app's text box. It fixes your spelling and gra
 - Password fields and terminals are never read, apps running as administrator are left alone, and the clipboard is restored after every edit.
 
 ## Shortcuts
+All shortcuts except `Tab` can be customized in **Settings → Hotkeys**.
+
 | Keys | What it does |
 |---|---|
 | `Ctrl+Alt+Space` | Open the popup for the selected text |
-| `Ctrl+Alt+Z` | Undo the last automatic fix |
-| `Ctrl+Alt+H` | Hide or show the pill |
-| `Ctrl+Alt+P` | Pause or resume auto mode in the app you are typing in |
-| `Ctrl+Alt+E` | Switch engine between API and Local |
 | `Ctrl+Alt+A` | Turn auto mode on or off |
+| `Ctrl+Alt+P` | Pause or resume auto mode in the app you are typing in |
+| `Ctrl+Alt+Z` | Undo the last automatic fix |
+| `Ctrl+Alt+O` | Restore the original text |
+| `Ctrl+Alt+H` | Hide or show the pill |
+| `Ctrl+Alt+E` | Switch engine between API and Local |
 | `Tab` | Accept a suggestion (only while one is showing) |
 
 ## Install
