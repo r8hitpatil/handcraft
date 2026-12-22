@@ -9,6 +9,7 @@ All notable changes to Handcraft are documented in this file.
 - **Clear auto-mode & pause notices:** Distinct `on`/`off` pill notices (3 s, visible even when the pill is hidden), a clickable `"Paused here"` chip in paused apps, and an **Auto mode: On/Off** tray toggle.
 
 ### Fixed
+- Auto mode notices now appear on every toggle (after the pill was hidden, while set to hidden, and over fullscreen apps).
 - **Independent hotkey registration:** A shortcut taken by another app no longer disables the remaining shortcuts; failed keys are reported in a pill notice and tray status.
 - Pausing an app via hotkey now syncs with an open Settings window so saving does not undo the pause.
 - Popup can be dragged from any empty area; non-working window buttons removed; instruction box accepts clicks everywhere.
