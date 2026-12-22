@@ -1,6 +1,8 @@
 export component AppTray inherits SystemTrayIcon {
     in property <string> status-line: "Handcraft ready";
+    in property <bool> auto-enabled: true;
     callback open-window();
+    callback toggle-auto();
     callback toggle-pill();
     callback quit-app();
 
@@ -11,6 +13,10 @@ export component AppTray inherits SystemTrayIcon {
         MenuItem { title: status-line; enabled: false; }
         MenuSeparator {}
         MenuItem { title: "Open Handcraft"; activated => { root.open-window(); } }
+        MenuItem {
+            title: auto-enabled ? "Auto mode: On" : "Auto mode: Off";
+            activated => { root.toggle-auto(); }
+        }
         MenuItem { title: "Hide or show the pill"; activated => { root.toggle-pill(); } }
         MenuSeparator {}
         MenuItem { title: "Quit Handcraft"; activated => { root.quit-app(); } }
