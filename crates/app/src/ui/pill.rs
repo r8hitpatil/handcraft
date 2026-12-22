@@ -163,6 +163,9 @@ pub fn size_for(mode: &str, label: &str, action: &str, hover: bool, cloud: bool)
     if mode == "autooff" {
         return (52.0, 18.0);
     }
+    if mode == "paused" {
+        return (80.0, 20.0);
+    }
     if mode == "working" {
         return if hover {
             (12.0 + 9.0 * CHAR + 22.0 + 16.0, 28.0)
@@ -170,9 +173,14 @@ pub fn size_for(mode: &str, label: &str, action: &str, hover: bool, cloud: bool)
             (22.0, 22.0)
         };
     }
+    let is_notice = mode == "on" || mode == "off";
     let mut w = 12.0 + label.chars().count() as f32 * CHAR + 8.0;
     if mode == "done" {
         w += 22.0;
+    }
+    if is_notice {
+        // Icon + extra horizontal padding so ON/OFF notices stand out above "info".
+        w += 24.0;
     }
     if cloud {
         w += 14.0;
@@ -184,7 +192,8 @@ pub fn size_for(mode: &str, label: &str, action: &str, hover: bool, cloud: bool)
         // Room for the "Original" chip next to "Undo".
         w += 8.0 * 7.4 + 14.0 + 6.0;
     }
-    (w.clamp(64.0, 360.0), 28.0)
+    let h = if is_notice { 34.0 } else { 28.0 };
+    (w.clamp(64.0, if is_notice { 420.0 } else { 360.0 }), h)
 }
 
 /// Rest-state hover text.
@@ -346,6 +355,40 @@ pub fn post_countdown(progress: f32) {
 /// Sends fresh preferences (and the engine kind) to the pill.
 pub fn post_prefs(prefs: Prefs, cloud: bool, needs_setup: bool, provider_name: String) {
     on_ui(move |p| p.set_prefs(prefs, cloud, needs_setup, provider_name));
+}
+
+/// Reports an auto mode ON or OFF notice (replaces any previous notice, 3 s).
+pub fn post_auto_mode(enabled: bool, text: String) {
+    on_ui(move |p| {
+        p.show_view(
+            PillView {
+                mode: if enabled { "on" } else { "off" },
+                label: text,
+                action: "",
+                secondary_action: "",
+                dwell: Some(Duration::from_secs(3)),
+            },
+            None,
+        )
+    });
+}
+
+/// Shows the "Paused here" chip for 4 seconds when typing in a paused app.
+pub fn post_paused_here() {
+    on_ui(move |p| {
+        if p.view.mode == "idle" {
+            p.show_view(
+                PillView {
+                    mode: "paused",
+                    label: "Paused here".to_string(),
+                    action: "",
+                    secondary_action: "",
+                    dwell: Some(Duration::from_secs(4)),
+                },
+                None,
+            );
+        }
+    });
 }
 
 /// Shows the "Auto ○" chip for 4 seconds when auto mode is off and the user types.
@@ -869,6 +912,10 @@ impl PillUi {
             self.rt.send(AppCommand::EnableAutoMode);
             return true;
         }
+        if self.view.mode == "paused" {
+            self.rt.send(AppCommand::PauseCurrentApp);
+            return true;
+        }
         if self.needs_setup || self.view.mode == "setup" {
             self.open_setup();
             return true;
@@ -1041,5 +1088,20 @@ mod tests {
         for i in 0..7 {
             assert_eq!(index_of_accent(accent_from_index(i)), i);
         }
+    }
+
+    #[test]
+    fn on_off_notices_are_larger_than_info() {
+        let on_text = "Auto mode ON · fixes when you pause typing";
+        let off_text = "Auto mode OFF · nothing will be auto-fixed";
+        let (info_w, info_h) = size_for("info", on_text, "", false, false);
+        let (on_w, on_h) = size_for("on", on_text, "", false, false);
+        let (off_w, off_h) = size_for("off", off_text, "", false, false);
+        assert!(on_w > info_w && on_h > info_h);
+        assert!(off_w > info_w && off_h > info_h);
+        assert_eq!(
+            size_for("paused", "Paused here", "", false, false),
+            (80.0, 20.0)
+        );
     }
 }
