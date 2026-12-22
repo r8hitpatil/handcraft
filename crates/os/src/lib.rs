@@ -39,6 +39,18 @@ pub fn apply_acrylic(hwnd: isize) -> bool {
     }
 }
 
+/// Removes the hidden Win32 title bar styles from a frameless popup window.
+pub fn remove_caption(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::backdrop::remove_caption(hwnd);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+    }
+}
+
 /// Returns `true` when the OS prefers reduced motion.
 pub fn prefers_reduced_motion() -> bool {
     #[cfg(target_os = "windows")]
