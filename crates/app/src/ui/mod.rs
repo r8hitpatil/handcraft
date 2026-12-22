@@ -646,6 +646,21 @@ pub fn run_gui(
         CloseRequestResponse::HideWindow
     });
 
+    // winit restores the hidden Win32 caption styles after the first open, so strip them again on relevant events.
+    let weak_popup_cap = popup.as_weak();
+    popup
+        .window()
+        .on_winit_window_event(move |_winit_win, event| {
+            if matches!(
+                event,
+                WindowEvent::RedrawRequested | WindowEvent::Focused(_) | WindowEvent::Resized(_)
+            ) && let Some(win) = weak_popup_cap.upgrade()
+            {
+                remove_window_caption(win.window());
+            }
+            EventResult::Propagate
+        });
+
     rt.send(AppCommand::LoadSettings);
     rt.send(AppCommand::StartAuto);
     rt.send(AppCommand::LoadModelsPage);
@@ -714,15 +729,25 @@ pub fn run_gui(
     Ok(())
 }
 
-/// Applies Windows 11 acrylic backdrop to a Slint window, returning `false` on fallback.
-pub fn apply_window_glass(window: &slint::Window) -> bool {
-    let hwnd = window
+fn window_hwnd(window: &slint::Window) -> Option<isize> {
+    window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
             _ => None,
         })
-        .flatten();
-    hwnd.is_some_and(handcraft_os::apply_acrylic)
+        .flatten()
+}
+
+/// Applies Windows 11 acrylic backdrop to a Slint window, returning `false` on fallback.
+pub fn apply_window_glass(window: &slint::Window) -> bool {
+    window_hwnd(window).is_some_and(handcraft_os::apply_acrylic)
+}
+
+/// Removes the hidden Win32 title bar styles from a Slint popup window.
+pub fn remove_window_caption(window: &slint::Window) {
+    if let Some(hwnd) = window_hwnd(window) {
+        handcraft_os::remove_caption(hwnd);
+    }
 }
 
 fn play_ui_sound(state: &AppState, kind: &str) {

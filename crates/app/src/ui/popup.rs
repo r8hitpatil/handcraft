@@ -973,6 +973,7 @@ fn show_popup_at(
         // Intentionally ignore: showing popup is best-effort.
         let _ = win.show();
         win.set_acrylic(crate::ui::apply_window_glass(win.window()));
+        crate::ui::remove_window_caption(win.window());
         win.set_window_active(true);
         win.global::<crate::SoundFx>().invoke_play("open".into());
     });
