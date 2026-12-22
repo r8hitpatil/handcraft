@@ -4,6 +4,8 @@ All notable changes to Handcraft are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-22
+
 ### Added
 - **Configurable Hotkeys editor:** Rebind every global hotkey (except read-only `Tab`) directly in **Settings → Hotkeys** with live key capture, conflict validation, swap support, taken-key suggestions, clear/reset controls, and instant rollback on save failure.
 - **Clear auto-mode & pause notices:** Distinct `on`/`off` pill notices (3 s, visible even when the pill is hidden), a clickable `"Paused here"` chip in paused apps, and an **Auto mode: On/Off** tray toggle.
