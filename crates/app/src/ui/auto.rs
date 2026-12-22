@@ -141,10 +141,32 @@ async fn warm_local_model(state: &AppState) {
     }
 }
 
+/// Notice text when auto mode is turned on or off.
+pub fn auto_mode_notice(enabled: bool) -> &'static str {
+    if enabled {
+        "Auto mode ON · fixes when you pause typing"
+    } else {
+        "Auto mode OFF · nothing will be auto-fixed"
+    }
+}
+
+/// Notice text when auto mode is paused or resumed for one app.
+pub fn app_pause_notice(app: &str, paused: bool, auto_enabled: bool) -> String {
+    if paused {
+        format!("Paused in {app} · other apps still auto-fix")
+    } else if auto_enabled {
+        format!("Resumed in {app}")
+    } else {
+        format!("Resumed in {app} · auto mode is OFF")
+    }
+}
+
 async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
     let mut detector = PauseDetector::default();
     let mut typing = false;
     let mut autooff_shown = false;
+    let mut paused_burst_checked = false;
+    let mut paused_in_app = false;
     let mut cached_focus_rect: Option<ScreenRect> = None;
     let mut last_focus_probe = Instant::now() - Duration::from_secs(10);
     loop {
@@ -160,6 +182,8 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
             continue;
         };
         if !enabled {
+            paused_burst_checked = false;
+            paused_in_app = false;
             if typing {
                 typing = false;
                 pill::post_typing(false);
@@ -182,6 +206,42 @@ async fn poll_typing(state: Arc<AppState>, controller: Arc<AutoFixController>) {
             continue;
         }
         autooff_shown = false;
+        // Look up the focused app once per typing burst to detect paused apps.
+        if idle < SHORT_PAUSE.as_millis() as u64 {
+            if !paused_burst_checked {
+                paused_burst_checked = true;
+                let bridge = Arc::clone(&state.bridge);
+                let blocked = prefs.rules.blocked.clone();
+                paused_in_app = if let Ok(Ok(snap)) =
+                    tokio::task::spawn_blocking(move || bridge.snapshot_field()).await
+                {
+                    blocked
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case(&snap.process_name))
+                } else {
+                    false
+                };
+                if paused_in_app {
+                    if typing {
+                        typing = false;
+                        pill::post_typing(false);
+                        underline::post_indicator(None, "none", 0.0);
+                    }
+                    pill::post_paused_here();
+                }
+            }
+        } else if idle >= 4_000 {
+            paused_burst_checked = false;
+            paused_in_app = false;
+        }
+        if paused_in_app {
+            if typing {
+                typing = false;
+                pill::post_typing(false);
+                underline::post_indicator(None, "none", 0.0);
+            }
+            continue;
+        }
         let long_pause = Duration::from_millis(u64::from(prefs.auto_pause_ms.clamp(1_500, 10_000)));
         let idle_dur = Duration::from_millis(idle);
         match detector.observe(idle_dur, long_pause) {
@@ -292,7 +352,7 @@ pub async fn handle_accept(state: Arc<AppState>) {
 }
 
 /// Pauses or resumes auto mode for the app currently being typed in.
-pub async fn handle_pause_current_app(state: Arc<AppState>) {
+pub async fn handle_pause_current_app(state: Arc<AppState>, main: Weak<MainWindow>) {
     let bridge = Arc::clone(&state.bridge);
     let snapshot = tokio::task::spawn_blocking(move || bridge.snapshot_field()).await;
     let process = match snapshot {
@@ -314,13 +374,14 @@ pub async fn handle_pause_current_app(state: Arc<AppState>) {
         .position(|b| b.eq_ignore_ascii_case(&lower))
     {
         prefs.rules.blocked.remove(i);
-        format!("Auto mode on in {process}")
+        app_pause_notice(&process, false, prefs.auto_enabled)
     } else {
         prefs.rules.blocked.push(lower);
-        format!("Paused in {process}")
+        app_pause_notice(&process, true, prefs.auto_enabled)
     };
-    state.set_prefs(prefs);
+    state.set_prefs(prefs.clone());
     publish_prefs(&state);
+    push_prefs(&main, &prefs);
     pill::post_info(message);
 }
 
@@ -390,18 +451,14 @@ async fn set_auto_enabled(state: &AppState, main: &Weak<MainWindow>, enabled: bo
 /// Enables auto mode from the pill's "Auto ○" chip and persists the preference.
 pub async fn handle_enable_auto_mode(state: Arc<AppState>, main: Weak<MainWindow>) {
     set_auto_enabled(&state, &main, true).await;
-    pill::post_info("Auto mode on".to_string());
+    pill::post_auto_mode(true, auto_mode_notice(true).to_string());
 }
 
 /// Toggles auto mode on or off (`Ctrl+Alt+A`).
 pub async fn handle_toggle_auto(state: Arc<AppState>, main: Weak<MainWindow>) {
     let next = !state.prefs_now().auto_enabled;
     set_auto_enabled(&state, &main, next).await;
-    pill::post_info(if next {
-        "Auto mode on".to_string()
-    } else {
-        "Auto mode off".to_string()
-    });
+    pill::post_auto_mode(next, auto_mode_notice(next).to_string());
 }
 
 static LAST_ENGINE_TOGGLE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
@@ -704,4 +761,37 @@ async fn refresh_underlines(state: Arc<AppState>) {
         g.insert(snapshot.process_name);
     }
     underline::post_underlines(anchor, rects);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_mode_notice_texts_match_spec() {
+        assert_eq!(
+            auto_mode_notice(true),
+            "Auto mode ON · fixes when you pause typing"
+        );
+        assert_eq!(
+            auto_mode_notice(false),
+            "Auto mode OFF · nothing will be auto-fixed"
+        );
+    }
+
+    #[test]
+    fn app_pause_notice_texts_match_spec() {
+        assert_eq!(
+            app_pause_notice("WINWORD.EXE", true, true),
+            "Paused in WINWORD.EXE · other apps still auto-fix"
+        );
+        assert_eq!(
+            app_pause_notice("WINWORD.EXE", false, true),
+            "Resumed in WINWORD.EXE"
+        );
+        assert_eq!(
+            app_pause_notice("WINWORD.EXE", false, false),
+            "Resumed in WINWORD.EXE · auto mode is OFF"
+        );
+    }
 }
