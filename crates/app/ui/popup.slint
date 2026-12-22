@@ -133,6 +133,19 @@ export component PopupWindow inherits Window {
                 window-active: root.window-active;
             }
 
+            // Drag from any empty spot. Must stay before the content, so buttons and
+            // the text input stay on top of it.
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: self.pressed ? grabbing : default;
+                moved => {
+                    if (self.pressed) {
+                        root.drag-moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                    }
+                }
+            }
+
             VerticalLayout {
                 padding: Space.s12;
                 spacing: Space.s8;
@@ -140,7 +153,6 @@ export component PopupWindow inherits Window {
                 // Input preview line (single line, elided)
                 HorizontalLayout {
                     spacing: Space.s8;
-                    alignment: space-between;
                     vertical-stretch: 0;
 
                     Rectangle {
@@ -156,15 +168,6 @@ export component PopupWindow inherits Window {
                             vertical-alignment: center;
                             accessible-role: text;
                             accessible-label: "Selected text preview";
-                        }
-
-                        TouchArea {
-                            mouse-cursor: grab;
-                            moved => {
-                                if (self.pressed) {
-                                    root.drag-moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
-                                }
-                            }
                         }
                     }
 
@@ -282,7 +285,6 @@ export component PopupWindow inherits Window {
                         padding-left: Space.s8;
                         padding-right: Space.s8;
                         spacing: Space.s8;
-                        alignment: space-between;
 
                         TextInput {
                             text <=> root.instruction-text;
