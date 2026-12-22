@@ -278,6 +278,7 @@ pub struct PillUi {
     shown_pill: bool,
     last_countdown: f32,
     working_since: Option<Instant>,
+    notice_until: Option<Instant>,
     revert: Timer,
     shrink: Timer,
     stitch_hide: Timer,
@@ -369,7 +370,8 @@ pub fn post_auto_mode(enabled: bool, text: String) {
                 dwell: Some(Duration::from_secs(3)),
             },
             None,
-        )
+        );
+        p.notice_until = Some(Instant::now() + Duration::from_secs(3));
     });
 }
 
@@ -465,6 +467,7 @@ pub fn install(
         shown_pill: false,
         last_countdown: -1.0,
         working_since: None,
+        notice_until: None,
         revert: Timer::default(),
         shrink: Timer::default(),
         stitch_hide: Timer::default(),
@@ -619,7 +622,7 @@ impl PillUi {
     }
 
     fn visible_allowed(&self) -> bool {
-        (!self.prefs.pill_hidden || self.view.mode != "idle") && !self.fullscreen
+        pill_allowed(self.prefs.pill_hidden, self.fullscreen, self.view.mode)
     }
 
     fn refresh_visibility(&mut self) {
@@ -639,6 +642,8 @@ impl PillUi {
         let _ = self.pill.show();
         if let Some(h) = hwnd_of(self.pill.window()) {
             shell::configure_overlay(h, OverlayKind::Pill);
+            // Slint skips show() after our native hide, so show the window natively too.
+            shell::show_no_activate(h, true);
         }
         self.shown_pill = true;
         self.place_home();
@@ -800,11 +805,12 @@ impl PillUi {
             self.show_rest();
             return;
         }
-        self.view = view.clone();
-        self.refresh_visibility();
-        if !self.visible_allowed() {
+        if !pill_allowed(self.prefs.pill_hidden, self.fullscreen, view.mode) {
+            self.show_rest();
             return;
         }
+        self.view = view.clone();
+        self.refresh_visibility();
         self.revert.stop();
         self.working_since = (view.mode == "working").then(Instant::now);
         self.pill.set_mode(view.mode.into());
@@ -859,8 +865,11 @@ impl PillUi {
             _ => {}
         }
         self.pill.set_needs_setup(self.needs_setup);
-        let view = view_for(status);
-        self.show_view(view, anchor);
+        let notice_active = self.notice_until.is_some_and(|t| Instant::now() < t);
+        if !notice_active || may_replace_notice(status) {
+            let view = view_for(status);
+            self.show_view(view, anchor);
+        }
         match status {
             AutoStatus::Fixed { words } => {
                 self.play_stitch(anchor);
@@ -994,6 +1003,28 @@ impl PillUi {
     }
 }
 
+fn pill_allowed(hidden: bool, fullscreen: bool, mode: &str) -> bool {
+    if matches!(mode, "on" | "off") {
+        return true;
+    }
+    if fullscreen {
+        return false;
+    }
+    !hidden || mode != "idle"
+}
+
+fn may_replace_notice(status: &AutoStatus) -> bool {
+    !matches!(
+        status,
+        AutoStatus::Idle
+            | AutoStatus::Checking
+            | AutoStatus::WakingUp
+            | AutoStatus::LooksGood
+            | AutoStatus::SkippedNotEnglish
+            | AutoStatus::CantEdit(_)
+    )
+}
+
 /// Shows the setup card's recommendation (called from the UI thread via `on_ui`-style posts).
 pub fn post_recommendation(label: String) {
     on_ui(move |p| p.set_recommendation(label));
@@ -1103,5 +1134,26 @@ mod tests {
             size_for("paused", "Paused here", "", false, false),
             (80.0, 20.0)
         );
+    }
+
+    #[test]
+    fn pill_allowed_always_shows_on_off_notices() {
+        for hidden in [false, true] {
+            for fullscreen in [false, true] {
+                assert!(pill_allowed(hidden, fullscreen, "on"));
+                assert!(pill_allowed(hidden, fullscreen, "off"));
+            }
+        }
+        assert!(!pill_allowed(true, false, "idle"));
+        assert!(pill_allowed(true, false, "info"));
+        assert!(!pill_allowed(false, true, "info"));
+    }
+
+    #[test]
+    fn may_replace_notice_keeps_quiet_statuses_out() {
+        assert!(!may_replace_notice(&AutoStatus::Idle));
+        assert!(!may_replace_notice(&AutoStatus::Checking));
+        assert!(may_replace_notice(&AutoStatus::Fixed { words: 1 }));
+        assert!(may_replace_notice(&AutoStatus::Suggestion { words: 2 }));
     }
 }
