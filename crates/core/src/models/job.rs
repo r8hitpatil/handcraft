@@ -161,6 +161,28 @@ impl SqliteDownloadJobStore {
         })
     }
 
+    /// Updates only the downloaded byte counter and timestamp, leaving status untouched.
+    pub fn update_progress(
+        &self,
+        model_id: &str,
+        downloaded_bytes: u64,
+        updated_at: i64,
+    ) -> Result<(), ModelError> {
+        let downloaded_i64 = i64::try_from(downloaded_bytes).unwrap_or(i64::MAX);
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "
+                UPDATE download_job
+                SET downloaded_bytes = ?1,
+                    updated_at = ?2
+                WHERE model_id = ?3;
+                ",
+                rusqlite::params![downloaded_i64, updated_at, model_id],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Fetches a download job by `model_id`, if present.
     pub fn get(&self, model_id: &str) -> Result<Option<DownloadJob>, ModelError> {
         self.db.with_conn(|conn| {

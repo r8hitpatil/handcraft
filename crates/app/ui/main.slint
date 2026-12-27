@@ -138,6 +138,7 @@ export component MainWindow inherits Window {
     callback run-speed-test();
     callback download-model(string);
     callback pause-download(string);
+    callback cancel-download(string);
     callback use-model(string);
     callback confirm-override-model(string);
     callback delete-model(string);
@@ -220,6 +221,7 @@ export component MainWindow inherits Window {
             run-speed-test => { root.run-speed-test(); }
             download-model(id) => { root.download-model(id); }
             pause-download(id) => { root.pause-download(id); }
+            cancel-download(id) => { root.cancel-download(id); }
             use-model(id) => { root.use-model(id); }
             confirm-override-model(id) => { root.confirm-override-model(id); }
             delete-model(id) => { root.delete-model(id); }
@@ -379,6 +381,8 @@ export component MainWindow inherits Window {
             try-busy: root.setup-try-busy;
             run-on-startup <=> root.run-on-startup;
             download-recommended => { root.setup-download-recommended(); }
+            pause-download(id) => { root.pause-download(id); }
+            cancel-download(id) => { root.cancel-download(id); }
             connect-api(p, u, k, m) => { root.connect-api(p, u, k, m); }
             test-api(p, u, k, m) => { root.test-api(p, u, k, m); }
             try-fix(txt) => { root.setup-try-fix(txt); }

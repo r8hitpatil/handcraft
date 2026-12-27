@@ -54,6 +54,8 @@ export component SetupWizardPage inherits Rectangle {
     in-out property <bool> run-on-startup: true;
 
     callback download-recommended();
+    callback pause-download(string);
+    callback cancel-download(string);
     callback connect-api(int, string, string, string);
     callback test-api(int, string, string, string);
     callback try-fix(string);
@@ -240,8 +242,26 @@ export component SetupWizardPage inherits Rectangle {
                                         wrap: word-wrap;
                                     }
 
-                                    if root.downloading: ProgressBar {
-                                        progress: root.download-progress;
+                                    if root.downloading : VerticalLayout {
+                                        spacing: Space.s8;
+                                        ProgressBar {
+                                            progress: root.download-progress;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: Space.s8;
+                                            NeonButton {
+                                                text: "Pause";
+                                                kind: "secondary";
+                                                enabled: root.recommended-id != "";
+                                                clicked => { root.pause-download(root.recommended-id); }
+                                            }
+                                            NeonButton {
+                                                text: "Cancel";
+                                                kind: "danger";
+                                                enabled: root.recommended-id != "";
+                                                clicked => { root.cancel-download(root.recommended-id); }
+                                            }
+                                        }
                                     }
 
                                     NeonButton {

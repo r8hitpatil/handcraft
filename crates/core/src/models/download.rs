@@ -61,59 +61,84 @@ impl Downloader for CurlDownloader {
                 tokio::fs::create_dir_all(parent).await?;
             }
 
-            let starting_offset = tokio::fs::metadata(part_path)
-                .await
-                .map(|m| m.len())
-                .unwrap_or(0);
-            info!(starting_offset, "starting curl download");
+            const MAX_ATTEMPTS: u32 = 5;
+            let mut last_error = String::new();
+            for attempt in 1..=MAX_ATTEMPTS {
+                if cancel.is_cancelled() {
+                    return Err(ModelError::Cancelled);
+                }
 
-            let args = build_curl_args(url, part_path);
-            let mut cmd = Command::new("curl");
-            cmd.args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+                // Re-read the size for every attempt. curl's internal `--retry` combined
+                // with `-C -` can append a whole second copy after a retry, so retries
+                // are driven here instead and each one resumes from the current file size.
+                let starting_offset = tokio::fs::metadata(part_path)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                info!(attempt, starting_offset, "starting curl download");
 
-            if let Some(hook) = &self.configure_cmd {
-                hook(&mut cmd);
+                let args = build_curl_args(url, part_path);
+                let mut cmd = Command::new("curl");
+                cmd.args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+
+                if let Some(hook) = &self.configure_cmd {
+                    hook(&mut cmd);
+                }
+
+                let mut child = cmd.spawn().map_err(|e| {
+                    ModelError::DownloadPaused(format!("failed to spawn curl: {e}"))
+                })?;
+
+                let mut stderr_pipe = child.stderr.take();
+                let stderr_task = tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    if let Some(ref mut pipe) = stderr_pipe {
+                        // Intentionally ignore: best-effort stderr capture for diagnostics.
+                        let _ = pipe.read_to_end(&mut buf).await;
+                    }
+                    String::from_utf8_lossy(&buf).into_owned()
+                });
+
+                let status = loop {
+                    tokio::select! {
+                        status_res = child.wait() => {
+                            let status = status_res?;
+                            break status;
+                        }
+                        _ = tokio::time::sleep(CANCEL_POLL_INTERVAL) => {
+                            if cancel.is_cancelled() {
+                                // Intentionally ignore: process may have just exited.
+                                let _ = child.kill().await;
+                                return Err(ModelError::Cancelled);
+                            }
+                        }
+                    }
+                };
+                let stderr = stderr_task.await.unwrap_or_default();
+
+                if status.success() || is_http_416(&stderr) {
+                    return Ok(());
+                }
+
+                let summary = last_non_empty_line(&stderr)
+                    .unwrap_or_else(|| format!("curl exited with {status}"));
+                last_error = summary;
+                let retryable = matches!(
+                    status.code(),
+                    Some(6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+                );
+                if !retryable || attempt == MAX_ATTEMPTS {
+                    break;
+                }
+                warn!(attempt, error = %last_error, "curl download interrupted; retrying from current size");
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
 
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| ModelError::DownloadPaused(format!("failed to spawn curl: {e}")))?;
-
-            let mut stderr_pipe = child.stderr.take();
-            let stderr_task = tokio::spawn(async move {
-                let mut buf = Vec::new();
-                if let Some(ref mut pipe) = stderr_pipe {
-                    // Intentionally ignore: best-effort stderr capture for diagnostics.
-                    let _ = pipe.read_to_end(&mut buf).await;
-                }
-                String::from_utf8_lossy(&buf).into_owned()
-            });
-
-            loop {
-                tokio::select! {
-                    status_res = child.wait() => {
-                        let status = status_res?;
-                        let stderr = stderr_task.await.unwrap_or_default();
-                        if status.success() || is_http_416(&stderr) {
-                            return Ok(());
-                        }
-                        let summary = last_non_empty_line(&stderr)
-                            .unwrap_or_else(|| format!("curl exited with {status}"));
-                        return Err(ModelError::DownloadPaused(summary));
-                    }
-                    _ = tokio::time::sleep(CANCEL_POLL_INTERVAL) => {
-                        if cancel.is_cancelled() {
-                            // Intentionally ignore: process may have just exited.
-                            let _ = child.kill().await;
-                            return Err(ModelError::Cancelled);
-                        }
-                    }
-                }
-            }
+            Err(ModelError::DownloadPaused(last_error))
         })
     }
 }
@@ -148,11 +173,6 @@ pub fn validate_trusted_url(url: &str) -> Result<(), ModelError> {
 pub fn build_curl_args(url: &str, part_path: &Path) -> Vec<String> {
     vec![
         "-fL".to_string(),
-        "--retry".to_string(),
-        "5".to_string(),
-        "--retry-delay".to_string(),
-        "3".to_string(),
-        "--retry-all-errors".to_string(),
         "-C".to_string(),
         "-".to_string(),
         "--speed-limit".to_string(),
@@ -283,13 +303,19 @@ mod tests {
     }
 
     #[test]
-    fn curl_args_include_resume_retries_and_no_max_time() {
+    fn curl_args_include_resume_without_internal_retry() {
         let args = build_curl_args(
             "https://huggingface.co/x/y/resolve/0123456789abcdef0123456789abcdef01234567/m.gguf",
             Path::new("models/m.gguf.part"),
         );
         assert!(args.windows(2).any(|w| w == ["-C", "-"]));
-        assert!(args.windows(2).any(|w| w == ["--retry", "5"]));
+        // Internal curl retries with `-C -` can append the whole file again; retries
+        // are handled by the outer loop that re-reads the .part size each attempt.
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--retry" || a == "--retry-all-errors")
+        );
         assert!(args.windows(2).any(|w| w == ["--speed-limit", "1024"]));
         assert!(args.windows(2).any(|w| w == ["--speed-time", "60"]));
         assert!(!args.iter().any(|a| a == "--max-time"));

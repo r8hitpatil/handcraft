@@ -558,11 +558,25 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     let weak_start = main.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak_start.upgrade() {
+            win.set_setup_download_progress(0.0);
             win.set_setup_downloading(true);
         }
     });
     pill::post_setup_busy(true, format!("Downloading {label}. You can keep working."));
-    crate::ui::models::handle_download_model(Arc::clone(&state), main.clone(), id.clone()).await;
+    let downloaded =
+        crate::ui::models::handle_download_model(Arc::clone(&state), main.clone(), id.clone())
+            .await;
+    if !downloaded {
+        pill::post_setup_busy(false, String::new());
+        let weak_end = main.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(win) = weak_end.upgrade() {
+                win.set_setup_download_progress(0.0);
+                win.set_setup_downloading(false);
+            }
+        });
+        return;
+    }
     crate::ui::models::handle_use_model(Arc::clone(&state), main.clone(), id, true).await;
     if let Some(auto) = state.auto.get() {
         auto.reset_backoff();
@@ -573,6 +587,7 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     let weak_end = main.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak_end.upgrade() {
+            win.set_setup_download_progress(0.0);
             win.set_setup_downloading(false);
             win.set_setup_engine_ready(ready);
         }

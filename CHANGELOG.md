@@ -4,6 +4,9 @@ All notable changes to Handcraft are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Model download progress & control:** the Models tab and the setup wizard show live download progress with Pause, Resume, Retry, and Cancel. Paused downloads resume from the partial file; a failed download restarts from a clean slate instead of resuming corrupt bytes.
+
 ## [3.0.1] - 2026-12-22
 
 ### Added

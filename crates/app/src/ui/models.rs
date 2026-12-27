@@ -2,12 +2,15 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use handcraft_core::hardware::{
     HardwareInfo, HardwareProfile, HardwareProfileStore, measure_memory_bandwidth_gbps,
     recommend_model,
 };
-use slint::{ModelRc, SharedString, VecModel, Weak};
+use handcraft_core::models::{DownloadJob, DownloadStatus, ModelError};
+use slint::{Model, ModelRc, SharedString, VecModel, Weak};
 
 use crate::bootstrap::state::AppState;
 use crate::ui::toast::{ToastKind, show_toast};
@@ -19,6 +22,7 @@ pub async fn handle_load_models_page(state: Arc<AppState>, main_weak: Weak<MainW
     let mem_bw_gbps = measure_bw_or_cached(&state).await;
 
     let installed = state.models.installed().unwrap_or_default();
+    let jobs = state.models.download_jobs().unwrap_or_default();
     let active_id = state
         .models
         .active()
@@ -67,10 +71,17 @@ pub async fn handle_load_models_page(state: Arc<AppState>, main_weak: Weak<MainW
     for model in state.catalog.approved() {
         let inst = installed.iter().find(|m| m.model_id == model.id);
         let is_active = inst.is_some_and(|m| m.model_id == active_id);
-        let (status_kind, status_text) = match inst {
-            Some(_) if is_active => ("active", "Active"),
-            Some(_) => ("installed", "Installed"),
-            None => ("not-downloaded", "Not downloaded"),
+        let job = jobs.iter().find(|j| j.model_id == model.id);
+        let (status_kind, status_text, progress) = if inst.is_some() {
+            if is_active {
+                ("active", "Active".to_string(), 1.0)
+            } else {
+                ("installed", "Installed".to_string(), 1.0)
+            }
+        } else if let Some(job) = job {
+            job_display(job)
+        } else {
+            ("not-downloaded", "Not downloaded".to_string(), 0.0)
         };
         rows.push(ModelRowItem {
             id: SharedString::from(model.id.as_str()),
@@ -84,7 +95,7 @@ pub async fn handle_load_models_page(state: Arc<AppState>, main_weak: Weak<MainW
             license_text: SharedString::from(model.license.name.as_str()),
             status_text: SharedString::from(status_text),
             status_kind: SharedString::from(status_kind),
-            progress: 0.0,
+            progress,
             is_imported: false,
             is_active,
             is_recommended: model.id == rec_id,
@@ -156,41 +167,98 @@ pub async fn handle_run_speed_test(state: Arc<AppState>, main_weak: Weak<MainWin
     handle_load_models_page(state, main_weak).await;
 }
 
-/// Starts or resumes downloading `model_id` from the catalog.
+/// Starts or resumes downloading `model_id` from the catalog. Returns `true` on success.
 pub async fn handle_download_model(
     state: Arc<AppState>,
     main_weak: Weak<MainWindow>,
     model_id: String,
-) {
+) -> bool {
     let Some(model) = state.catalog.by_id(&model_id).cloned() else {
         show_toast(&main_weak, "Model not found in catalog.", ToastKind::Error);
-        return;
+        return false;
     };
 
-    let models = Arc::clone(&state.models);
-    let dl_task = tokio::spawn(async move { models.download(&model).await });
+    if let Some(job) = state
+        .models
+        .download_jobs()
+        .ok()
+        .and_then(|jobs| jobs.into_iter().find(|j| j.model_id == model_id))
+    {
+        if matches!(
+            job.status,
+            DownloadStatus::Pending | DownloadStatus::Downloading
+        ) {
+            return false;
+        }
+        // A failed attempt is retried from a clean slate instead of resuming corrupt bytes.
+        if job.status == DownloadStatus::Failed
+            && let Err(err) = state.models.discard_download(&model_id)
+        {
+            show_toast(&main_weak, err.to_string(), ToastKind::Error);
+            return false;
+        }
+    }
 
-    match dl_task.await {
+    let models = Arc::clone(&state.models);
+    let download_model = model.clone();
+    let dl_task = tokio::spawn(async move { models.download(&download_model).await });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let poll_task = {
+        let state = Arc::clone(&state);
+        let main_weak = main_weak.clone();
+        let stop = Arc::clone(&stop);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(200));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            while !stop.load(Ordering::Acquire) {
+                tick.tick().await;
+                push_download_progress(&state, &main_weak);
+            }
+        })
+    };
+
+    let outcome = dl_task.await;
+    stop.store(true, Ordering::Release);
+    poll_task.abort();
+
+    let success = match outcome {
         Ok(Ok(_)) => {
             show_toast(
                 &main_weak,
                 "Model downloaded and verified.",
                 ToastKind::Success,
             );
+            true
+        }
+        // Pause/cancel handlers already show their own toast.
+        Ok(Err(ModelError::Cancelled)) => false,
+        Ok(Err(err @ ModelError::DownloadPaused(_))) => {
+            tracing::warn!(model_id = %model_id, error = %err, "model download paused");
+            show_toast(
+                &main_weak,
+                "Download paused. Resume it from the Models tab.",
+                ToastKind::Info,
+            );
+            false
         }
         Ok(Err(err)) => {
             tracing::warn!(model_id = %model_id, error = %err, "model download failed");
             show_toast(&main_weak, err.to_string(), ToastKind::Error);
+            false
         }
         Err(err) => {
             tracing::error!(error = %err, "download task panicked");
+            show_toast(&main_weak, "Download failed.", ToastKind::Error);
+            false
         }
-    }
+    };
 
-    handle_load_models_page(state, main_weak).await;
+    handle_load_models_page(Arc::clone(&state), main_weak).await;
+    success
 }
 
-/// Pauses an active download for `model_id`.
+/// Pauses an active download for `model_id` (keeps the `.part` file for resume).
 pub async fn handle_pause_download(
     state: Arc<AppState>,
     main_weak: Weak<MainWindow>,
@@ -198,8 +266,111 @@ pub async fn handle_pause_download(
 ) {
     if let Err(err) = state.models.cancel_download(&model_id) {
         show_toast(&main_weak, err.to_string(), ToastKind::Error);
+    } else {
+        show_toast(
+            &main_weak,
+            "Download paused. Resume it from the Models tab.",
+            ToastKind::Info,
+        );
     }
     handle_load_models_page(state, main_weak).await;
+}
+
+/// Cancels a download and removes its partial file so it restarts cleanly.
+pub async fn handle_cancel_download(
+    state: Arc<AppState>,
+    main_weak: Weak<MainWindow>,
+    model_id: String,
+) {
+    if let Err(err) = state.models.discard_download(&model_id) {
+        show_toast(&main_weak, err.to_string(), ToastKind::Error);
+    } else {
+        show_toast(&main_weak, "Download cancelled.", ToastKind::Info);
+    }
+    handle_load_models_page(state, main_weak).await;
+}
+
+fn progress_fraction(job: &DownloadJob) -> f32 {
+    if job.total_bytes == 0 {
+        0.0
+    } else {
+        (job.downloaded_bytes as f64 / job.total_bytes as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
+fn job_display(job: &DownloadJob) -> (&'static str, String, f32) {
+    let progress = progress_fraction(job);
+    match job.status {
+        DownloadStatus::Pending | DownloadStatus::Downloading => (
+            "downloading",
+            format!("Downloading {:.0}%", progress * 100.0),
+            progress,
+        ),
+        DownloadStatus::Paused => (
+            "paused",
+            format!("Paused at {:.0}%", progress * 100.0),
+            progress,
+        ),
+        DownloadStatus::Verifying => ("verifying", "Verifying...".to_string(), 1.0),
+        DownloadStatus::Failed => ("failed", "Download failed".to_string(), 0.0),
+        // Completed rows are normally shown from `installed_model`; this is a brief fallback.
+        DownloadStatus::Completed => ("downloading", "Finalizing...".to_string(), 1.0),
+    }
+}
+
+/// Pushes live download job state into the Models list and Setup card without a full reload.
+pub fn push_download_progress(state: &AppState, main_weak: &Weak<MainWindow>) {
+    let Ok(jobs) = state.models.download_jobs() else {
+        return;
+    };
+    let weak = main_weak.clone();
+    // Intentionally ignore: UI may be shutting down.
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(win) = weak.upgrade() else {
+            return;
+        };
+
+        let rec_id = win.get_setup_recommended_id().to_string();
+        if let Some(job) = jobs.iter().find(|j| j.model_id == rec_id) {
+            match job.status {
+                DownloadStatus::Pending | DownloadStatus::Downloading => {
+                    win.set_setup_download_progress(progress_fraction(job));
+                }
+                DownloadStatus::Verifying => win.set_setup_download_progress(1.0),
+                DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Completed => {}
+            }
+        }
+
+        let model = win.get_models_list();
+        if let Some(vec_model) = model.as_any().downcast_ref::<VecModel<ModelRowItem>>() {
+            for index in 0..vec_model.row_count() {
+                let Some(mut row) = vec_model.row_data(index) else {
+                    continue;
+                };
+                if row.is_imported || matches!(row.status_kind.as_str(), "installed" | "active") {
+                    continue;
+                }
+                let id = row.id.to_string();
+                let update = match jobs.iter().find(|j| j.model_id == id) {
+                    Some(job) => Some(job_display(job)),
+                    None if row.status_kind != "not-downloaded" => {
+                        Some(("not-downloaded", "Not downloaded".to_string(), 0.0))
+                    }
+                    None => None,
+                };
+                if let Some((kind, text, progress)) = update
+                    && (row.status_kind.as_str() != kind
+                        || row.status_text.as_str() != text
+                        || (row.progress - progress).abs() > f32::EPSILON)
+                {
+                    row.status_kind = SharedString::from(kind);
+                    row.status_text = SharedString::from(text);
+                    row.progress = progress;
+                    vec_model.set_row_data(index, row);
+                }
+            }
+        }
+    });
 }
 
 /// Activates `model_id` (optionally prompting for override if slow/large).

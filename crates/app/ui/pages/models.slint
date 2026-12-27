@@ -35,6 +35,7 @@ export component ModelsPage inherits Rectangle {
     callback run-speed-test();
     callback download-model(string);
     callback pause-download(string);
+    callback cancel-download(string);
     callback use-model(string);
     callback confirm-override-model(string);
     callback delete-model(string);
@@ -214,8 +215,8 @@ export component ModelsPage inherits Rectangle {
                             vertical-stretch: 0;
                             spacing: Space.s8;
                             alignment: end;
-                            if item.status-kind == "not-downloaded" : NeonButton {
-                                text: "Download";
+                            if item.status-kind == "not-downloaded" || item.status-kind == "failed" : NeonButton {
+                                text: item.status-kind == "failed" ? "Retry" : "Download";
                                 kind: "primary";
                                 clicked => { root.download-model(item.id); }
                             }
@@ -228,6 +229,11 @@ export component ModelsPage inherits Rectangle {
                                 text: "Resume";
                                 kind: "primary";
                                 clicked => { root.download-model(item.id); }
+                            }
+                            if item.status-kind == "downloading" || item.status-kind == "paused" : NeonButton {
+                                text: "Cancel";
+                                kind: "danger";
+                                clicked => { root.cancel-download(item.id); }
                             }
                             if (item.status-kind == "installed" || item.status-kind == "imported") && !item.is-active : NeonButton {
                                 text: "Use";
