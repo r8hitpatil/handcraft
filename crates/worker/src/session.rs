@@ -11,7 +11,7 @@ use std::time::Instant;
 use handcraft_core::inference::{SamplingConfig, TextSegment, WorkerCommand, WorkerEvent};
 use llama_cpp_2::LlamaStateSeqFlags;
 use llama_cpp_2::context::LlamaContext;
-use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::LlamaModel;
@@ -26,6 +26,47 @@ use crate::snapshot::{
 };
 
 const PREFILL_CHUNK: usize = 32;
+
+/// Context tuning knobs read from environment variables at load time (step-4 perf
+/// experiments; see HANDOVER.md). Defaults are the measured best configuration:
+/// `n_batch` 2048 (4.9x long-prompt prefill on the Vulkan backend, neutral on CPU),
+/// KV cache f16 (the llama.cpp default; quantization showed no benefit at 2B scale),
+/// flash attention left on its default policy (it fixed long-prompt prefill too, but
+/// cost +0.8 s load for no extra gain over `n_batch` 2048).
+///
+/// - `HC_N_BATCH`: prompt batch size (default 2048).
+/// - `HC_KV_TYPE`: KV cache type — `f16` (default), `q8_0`, `q4_0`, or `q4_1`.
+/// - `HC_FLASH_ATTN`: `1`/`on`/`true` force-enables flash attention.
+struct PerfTuning {
+    n_batch: u32,
+    kv_type: KvCacheType,
+    flash_attn: Option<llama_cpp_sys_2::llama_flash_attn_type>,
+}
+
+fn perf_tuning() -> PerfTuning {
+    let n_batch = std::env::var("HC_N_BATCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| *v >= 1)
+        .unwrap_or(2048);
+    let kv_type = match std::env::var("HC_KV_TYPE").ok().as_deref() {
+        Some("q8_0") => KvCacheType::Q8_0,
+        Some("q4_0") => KvCacheType::Q4_0,
+        Some("q4_1") => KvCacheType::Q4_1,
+        _ => KvCacheType::F16,
+    };
+    let flash_attn = match std::env::var("HC_FLASH_ATTN").ok().as_deref() {
+        Some("1") | Some("on") | Some("true") => {
+            Some(llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_ENABLED)
+        }
+        _ => None,
+    };
+    PerfTuning {
+        n_batch,
+        kv_type,
+        flash_attn,
+    }
+}
 
 enum LoopControl {
     Reload(WorkerCommand),
@@ -154,11 +195,17 @@ pub fn run_session<R: BufRead + Send + 'static>(
                     }
                 };
 
-                let ctx_params = LlamaContextParams::default()
+                let tuning = perf_tuning();
+                let mut ctx_params = LlamaContextParams::default()
                     .with_n_ctx(NonZeroU32::new(n_ctx.max(128)))
-                    .with_n_batch(512)
+                    .with_n_batch(tuning.n_batch)
+                    .with_type_k(tuning.kv_type)
+                    .with_type_v(tuning.kv_type)
                     .with_n_threads(n_threads)
                     .with_n_threads_batch(n_threads_batch);
+                if let Some(policy) = tuning.flash_attn {
+                    ctx_params = ctx_params.with_flash_attention_policy(policy);
+                }
 
                 let mut ctx = match model.new_context(backend, ctx_params) {
                     Ok(c) => c,

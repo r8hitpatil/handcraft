@@ -197,7 +197,7 @@ impl HardwareProbe for StubHardwareProbe {
             has_avx2: true,
             has_fma: true,
             has_f16c: true,
-            gpu_name: None,
+            gpu_names: Vec::new(),
             free_disk_bytes: self.free_disk_bytes,
         })
     }

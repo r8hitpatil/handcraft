@@ -40,8 +40,8 @@ pub struct HardwareInfo {
     pub has_fma: bool,
     /// Whether the CPU supports F16C.
     pub has_f16c: bool,
-    /// Primary GPU adapter name, if detected.
-    pub gpu_name: Option<String>,
+    /// Detected GPU adapter names, preferred adapter first (discrete before integrated).
+    pub gpu_names: Vec<String>,
     /// Free disk space in bytes on the volume containing `data_dir`.
     pub free_disk_bytes: u64,
 }

@@ -232,6 +232,9 @@ pub fn dispatch_command(
             AppCommand::PauseDownload { model_id } => {
                 models::handle_pause_download(state, main_weak, model_id).await;
             }
+            AppCommand::CancelDownload { model_id } => {
+                models::handle_cancel_download(state, main_weak, model_id).await;
+            }
             AppCommand::UseModel {
                 model_id,
                 confirmed_override,
@@ -1225,6 +1228,14 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         window.on_pause_download(move |id| {
             rt.send(AppCommand::PauseDownload {
+                model_id: id.to_string(),
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_cancel_download(move |id| {
+            rt.send(AppCommand::CancelDownload {
                 model_id: id.to_string(),
             });
         });

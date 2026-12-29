@@ -397,3 +397,124 @@ async fn two_load_crashes_mark_model_failed_until_restart() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn repeated_cuda_worker_failures_fall_back_to_cpu_worker() {
+    let dir = temp_dir("cuda-fallback");
+    // Stand-in for a CUDA build that cannot start (e.g. missing CUDA runtime DLLs):
+    // an existing file that is not a valid executable.
+    let cuda_stub = dir.join(format!(
+        "handcraft-worker-cuda{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    std::fs::write(&cuda_stub, b"not a real executable").expect("write cuda stub");
+
+    let script = json!([
+        hello_step(),
+        { "op": "expect", "cmd": "load" },
+        loaded_step(),
+    ]);
+    let script_str = script.to_string();
+    let fake_exe = PathBuf::from(env!("CARGO_BIN_EXE_hc-fake-worker"));
+    let engine = WorkerEngine::new(cuda_stub.clone())
+        .with_fallback_exe(Some(fake_exe.clone()))
+        .with_command_hook(Arc::new(move |cmd| {
+            cmd.env("HC_FAKE_WORKER_SCRIPT", &script_str);
+        }));
+
+    let model = test_model("test-model");
+    let params = RuntimeParams {
+        prefix_dir: dir.clone(),
+        ..RuntimeParams::default()
+    };
+
+    // First failure: recorded, but the engine keeps the CUDA worker.
+    let first = engine
+        .ensure_loaded(&model, params.clone())
+        .await
+        .expect_err("cuda stub cannot spawn");
+    assert!(matches!(first, InferenceError::Io(_)));
+    assert_eq!(engine.worker_exe(), cuda_stub);
+    assert!(engine.is_gpu_worker());
+
+    // Second failure: repeated CUDA crashes demote to the CPU fallback, which loads the
+    // model successfully on the retry within the same call.
+    let info = engine
+        .ensure_loaded(&model, params)
+        .await
+        .expect("fallback worker should load the model");
+    assert!(!info.already_loaded);
+    assert_eq!(engine.worker_exe(), fake_exe);
+    assert!(!engine.is_gpu_worker());
+    assert_eq!(
+        engine.status(),
+        EngineStatus::Ready {
+            model_id: "test-model".into()
+        }
+    );
+
+    engine.unload().await.expect("unload");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn reselect_worker_switches_builds_and_unloads() {
+    let dir = temp_dir("reselect");
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let fake = PathBuf::from(env!("CARGO_BIN_EXE_hc-fake-worker"));
+    let cuda = dir.join(format!("handcraft-worker-cuda{suffix}"));
+    let plain = dir.join(format!("handcraft-worker{suffix}"));
+    std::fs::copy(&fake, &cuda).expect("copy fake worker as cuda build");
+    std::fs::copy(&fake, &plain).expect("copy fake worker as plain build");
+
+    let script = json!([
+        hello_step(),
+        { "op": "expect", "cmd": "load" },
+        loaded_step(),
+    ]);
+    let script_str = script.to_string();
+    let engine = WorkerEngine::new(cuda.clone()).with_command_hook(Arc::new(move |cmd| {
+        cmd.env("HC_FAKE_WORKER_SCRIPT", &script_str);
+    }));
+
+    let model = test_model("test-model");
+    let params = RuntimeParams {
+        prefix_dir: dir.join("prefix"),
+        ..RuntimeParams::default()
+    };
+
+    // Load through the "CUDA" build.
+    engine
+        .ensure_loaded(&model, params.clone())
+        .await
+        .expect("load");
+    assert!(engine.is_gpu_worker());
+
+    // Reselecting the same build keeps the loaded worker running.
+    engine
+        .reselect_worker(&dir, false, true)
+        .await
+        .expect("reselect same");
+    assert!(engine.is_gpu_worker());
+    assert!(matches!(engine.status(), EngineStatus::Ready { .. }));
+
+    // Switching to the CPU build shuts the loaded worker down.
+    engine
+        .reselect_worker(&dir, false, false)
+        .await
+        .expect("reselect cpu");
+    assert!(!engine.is_gpu_worker());
+    assert_eq!(engine.worker_exe(), plain);
+    assert!(matches!(engine.status(), EngineStatus::Unloaded));
+
+    // The next load spawns the CPU build.
+    engine
+        .ensure_loaded(&model, params)
+        .await
+        .expect("reload on cpu");
+    assert_eq!(engine.worker_exe(), plain);
+    assert!(matches!(engine.status(), EngineStatus::Ready { .. }));
+
+    engine.unload().await.expect("unload");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -35,6 +35,7 @@ const K_STORAGE_AUTO_CLEAN: &str = "storage.auto_clean";
 const K_STORAGE_LIMIT_MB: &str = "storage.limit_mb";
 const K_CLEAN_ONLY_MARKED: &str = "storage.clean_only_marked";
 const K_HISTORY_MAX_DAYS: &str = "storage.history_max_days";
+const K_USE_GPU: &str = "inference.use_gpu";
 const K_POS_PREFIX: &str = "pill.pos.";
 
 /// Policy mode for cloud auto-mode checks.
@@ -204,6 +205,8 @@ pub struct Prefs {
     pub clean_only_marked: bool,
     /// Delete history older than this many days (`0` = never).
     pub history_max_days: u16,
+    /// Run the local model on the GPU (NVIDIA CUDA worker build) when available.
+    pub use_gpu: bool,
 }
 
 impl Default for Prefs {
@@ -234,6 +237,7 @@ impl Default for Prefs {
             storage_limit_mb: 30,
             clean_only_marked: false,
             history_max_days: 0,
+            use_gpu: true,
         }
     }
 }
@@ -350,6 +354,7 @@ impl PrefsStore {
                 .get(K_HISTORY_MAX_DAYS)?
                 .and_then(|v| v.parse::<u16>().ok())
                 .unwrap_or(d.history_max_days),
+            use_gpu: parse_bool(self.settings.get(K_USE_GPU)?, d.use_gpu),
         })
     }
 
@@ -428,6 +433,7 @@ impl PrefsStore {
             .set(K_CLEAN_ONLY_MARKED, bool_str(p.clean_only_marked))?;
         self.settings
             .set(K_HISTORY_MAX_DAYS, &p.history_max_days.to_string())?;
+        self.settings.set(K_USE_GPU, bool_str(p.use_gpu))?;
         Ok(())
     }
 
@@ -489,6 +495,7 @@ mod tests {
         assert!(p.sound_enabled);
         assert!(!p.pill_hidden);
         assert_eq!(p.accent, Accent::Cyber);
+        assert!(p.use_gpu, "GPU acceleration is on by default");
     }
 
     #[test]
@@ -506,6 +513,7 @@ mod tests {
             },
             sound_volume: 80,
             accent: Accent::Sage,
+            use_gpu: false,
             ..Prefs::default()
         };
         s.save(&p).expect("save");

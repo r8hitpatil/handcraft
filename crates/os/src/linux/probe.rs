@@ -33,7 +33,7 @@ impl HardwareProbe for LinuxHardwareProbe {
             has_avx2: cpu.has_avx2,
             has_fma: cpu.has_fma,
             has_f16c: cpu.has_f16c,
-            gpu_name: None,
+            gpu_names: Vec::new(),
             free_disk_bytes,
         })
     }

@@ -1,6 +1,6 @@
 //! Application composition root wiring core services and OS adapters.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use handcraft_core::action::AssistRequest;
@@ -69,6 +69,8 @@ pub struct AppState {
     pub engine: Arc<dyn InferenceEngine>,
     /// The switchable engine behind [`Self::engine`].
     pub switch: Arc<SwitchableEngine>,
+    /// Concrete local worker engine (the UI queries its acceleration state).
+    pub worker: Arc<WorkerEngine>,
     /// Engine choice, API settings and the vault-held API key.
     pub engine_cfg: Arc<EngineConfigStore>,
     /// Small user preferences (auto mode, sound, accent, pill position).
@@ -95,6 +97,8 @@ pub struct AppState {
     pub catalog: Arc<Catalog>,
     /// Optional OS hardware probe.
     pub probe: Option<Arc<dyn HardwareProbe>>,
+    /// Whether the startup probe reported a discrete-style GPU (any non-Intel adapter).
+    pub has_discrete_gpu: bool,
     /// Active model configuration, if any.
     pub active_model: RwLock<Option<ModelConfig>>,
     /// Active popup session state.
@@ -124,22 +128,37 @@ impl AppState {
         let api_command_hook: CommandHook = Arc::new(move |cmd| configure_command(cmd, true));
 
         let prefer_avx2 = cpu_has_avx2();
+        let initial_prefs = prefs.load().unwrap_or_default();
+        let has_discrete_gpu = probe_has_discrete_gpu(adapters.probe.as_ref(), &data_dir);
+        let prefer_gpu = has_discrete_gpu && initial_prefs.use_gpu;
         let configure_tokio = adapters.configure_tokio_command;
-        let worker_engine = match WorkerEngine::from_current_exe(prefer_avx2) {
-            Ok(engine) => engine,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "worker binary not found next to executable; deferring failure until inference"
-                );
-                WorkerEngine::new(PathBuf::from("handcraft-worker"))
+        let worker_engine = Arc::new(
+            match WorkerEngine::from_current_exe(prefer_avx2, prefer_gpu) {
+                Ok(engine) => engine,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "worker binary not found next to executable; deferring failure until inference"
+                    );
+                    WorkerEngine::new(PathBuf::from("handcraft-worker"))
+                }
             }
+            .with_command_hook(Arc::new(move |cmd| configure_tokio(cmd, true))),
+        );
+        if let Some(backend) = worker_engine.gpu_backend() {
+            tracing::info!(backend, "using the GPU worker build for local inference");
+        } else if has_discrete_gpu && !initial_prefs.use_gpu {
+            tracing::info!("GPU acceleration is off in settings; using the CPU worker");
+        } else if has_discrete_gpu {
+            tracing::info!("GPU detected but no GPU worker build found; using the CPU worker");
         }
-        .with_command_hook(Arc::new(move |cmd| configure_tokio(cmd, true)));
 
-        let switch = Arc::new(SwitchableEngine::new(Arc::new(worker_engine)));
+        let local_engine: Arc<dyn InferenceEngine> = worker_engine.clone();
+        let switch = Arc::new(SwitchableEngine::new(local_engine));
         let engine: Arc<dyn InferenceEngine> = switch.clone();
-        let models: Arc<dyn ModelManager> = Arc::new(DefaultModelManager::new(Arc::clone(&db)));
+        let models: Arc<dyn ModelManager> = Arc::new(
+            DefaultModelManager::new(Arc::clone(&db)).with_models_dir(data_dir.join("models")),
+        );
         let catalog = Arc::new(Catalog::load().map_err(CoreError::from)?);
 
         let assist = Arc::new(DefaultAssistService::new(
@@ -147,7 +166,6 @@ impl AppState {
             Arc::clone(&cache),
         ));
 
-        let initial_prefs = prefs.load().unwrap_or_default();
         let mut initial_model = None;
         match models.active() {
             Ok(Some(installed)) => {
@@ -170,6 +188,7 @@ impl AppState {
             history,
             engine,
             switch,
+            worker: worker_engine,
             engine_cfg,
             prefs,
             api_command_hook,
@@ -183,6 +202,7 @@ impl AppState {
             bridge: adapters.bridge,
             catalog,
             probe: adapters.probe,
+            has_discrete_gpu,
             active_model: RwLock::new(initial_model),
             popup_session: Mutex::new(None),
         }))
@@ -367,7 +387,7 @@ fn model_config_from_catalog(catalog: &Catalog, installed: &InstalledModel) -> O
     })
 }
 
-fn cpu_has_avx2() -> bool {
+pub(crate) fn cpu_has_avx2() -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         std::arch::is_x86_feature_detected!("avx2")
@@ -375,5 +395,34 @@ fn cpu_has_avx2() -> bool {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         false
+    }
+}
+
+/// `true` when the hardware probe reports a discrete-style GPU: any adapter whose name does
+/// not contain "intel". Intel integrated graphics stay on the CPU worker by default (the
+/// Vulkan worker would offload to shared RAM there); the `use_gpu` preference can still turn
+/// GPU acceleration off explicitly.
+///
+/// Probe failures degrade to `false` so worker selection falls back to the CPU builds.
+fn probe_has_discrete_gpu(probe: Option<&Arc<dyn HardwareProbe>>, data_dir: &Path) -> bool {
+    let Some(probe) = probe else {
+        tracing::debug!("no hardware probe configured; assuming no discrete GPU");
+        return false;
+    };
+    match probe.probe(data_dir) {
+        Ok(info) => {
+            let discrete = info
+                .gpu_names
+                .iter()
+                .any(|name| !name.to_ascii_lowercase().contains("intel"));
+            if discrete {
+                tracing::info!(gpus = ?info.gpu_names, "discrete GPU detected");
+            }
+            discrete
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "hardware probe failed; assuming no discrete GPU");
+            false
+        }
     }
 }

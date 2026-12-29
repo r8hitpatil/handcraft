@@ -14,7 +14,7 @@ $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $previousRun = (Get-ItemProperty -Path $runKey -Name "Handcraft" -ErrorAction SilentlyContinue).Handcraft
 
 function Assert-Layout([string]$root) {
-    foreach ($f in @("handcraft.exe", "handcraft-worker-avx2.exe", "handcraft-worker-compat.exe", "catalog\models.json", "LICENSE", "THIRD-PARTY-LICENSES.txt")) {
+    foreach ($f in @("handcraft.exe", "handcraft-worker-avx2.exe", "handcraft-worker-compat.exe", "handcraft-worker-vulkan.exe", "catalog\models.json", "LICENSE", "THIRD-PARTY-LICENSES.txt")) {
         if (-not (Test-Path (Join-Path $root $f))) { throw "Missing from the package: $f" }
     }
     foreach ($bad in @("hc-*.exe", "*.pdb")) {

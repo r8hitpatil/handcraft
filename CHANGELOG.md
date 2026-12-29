@@ -4,6 +4,15 @@ All notable changes to Handcraft are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Model download progress & control:** the Models tab and the setup wizard show live download progress with Pause, Resume, Retry, and Cancel. Paused downloads resume from the partial file; a failed download restarts from a clean slate instead of resuming corrupt bytes.
+- **GPU acceleration (Vulkan):** When a discrete GPU is detected and the Vulkan worker build (`handcraft-worker-vulkan.exe`) ships with the install, local models run on the GPU — NVIDIA, AMD, and Intel GPUs are all supported through the Vulkan backend. If the GPU worker repeatedly fails to load (for example, a missing or broken GPU driver), Handcraft falls back to the CPU worker automatically, and the Models page reports the active acceleration state.
+- **Per-request throughput logging:** Every local generation request logs its tokens-per-second to the daily log file (model, action, suggestion count, token and millisecond totals, and whether the GPU worker was active), so GPU acceleration can be compared against CPU runs.
+- **GPU/CPU choice for the local model:** Settings → **Local model** has a "Use GPU acceleration" toggle. Turning it off switches the local worker to the CPU build (any loaded model unloads and reloads on the CPU next time); turning it back on restores GPU inference without a restart. The Models page shows whether GPU acceleration is active, disabled in settings, or unavailable.
+
+### Changed
+- **Faster long-input processing:** the local worker now batches prompts in 2048-token chunks (up from 512) — long selections prefill ~5× faster on GPU, with no change on CPU.
+
 ## [3.0.1] - 2026-12-22
 
 ### Added

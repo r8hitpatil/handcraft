@@ -13,7 +13,7 @@ use tokio::process::{
     Child as AsyncChild, ChildStdout as AsyncChildStdout, Command as AsyncCommand,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::BoxFuture;
 use crate::constant::{TEMPLATE_VERSION, WORKER_IDLE_TIMEOUT};
@@ -31,28 +31,67 @@ const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONSECUTIVE_LOAD_CRASHES: u32 = 2;
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Resolves the worker executable in `exe_dir`.
+/// Resolves the best CPU worker executable in `exe_dir`.
 ///
 /// Prefers `handcraft-worker-avx2` when `prefer_avx2` is `true`, otherwise
 /// `handcraft-worker-compat`, falling back to `handcraft-worker` in the same directory.
-pub fn resolve_worker_exe(exe_dir: &Path, prefer_avx2: bool) -> Result<PathBuf, InferenceError> {
+/// Returns `None` when none of them exist.
+fn resolve_cpu_worker_exe(exe_dir: &Path, prefer_avx2: bool) -> Option<PathBuf> {
     let suffix = std::env::consts::EXE_SUFFIX;
     let preferred_name = if prefer_avx2 {
-        format!("handcraft-worker-avx2{suffix}")
+        "handcraft-worker-avx2"
     } else {
-        format!("handcraft-worker-compat{suffix}")
+        "handcraft-worker-compat"
     };
-    let preferred = exe_dir.join(preferred_name);
+    let preferred = exe_dir.join(format!("{preferred_name}{suffix}"));
     if preferred.is_file() {
-        return Ok(preferred);
+        return Some(preferred);
     }
 
     let fallback = exe_dir.join(format!("handcraft-worker{suffix}"));
     if fallback.is_file() {
-        return Ok(fallback);
+        return Some(fallback);
     }
 
-    Err(InferenceError::WorkerMissing)
+    None
+}
+
+/// GPU worker builds in resolution order: the universal Vulkan build first, then the CUDA
+/// build (an optional NVIDIA add-on for now).
+const GPU_WORKER_BASES: [&str; 2] = ["handcraft-worker-vulkan", "handcraft-worker-cuda"];
+
+/// Resolves the best GPU worker executable in `exe_dir`, or `None` when no GPU build exists.
+fn resolve_gpu_worker_exe(exe_dir: &Path) -> Option<PathBuf> {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    GPU_WORKER_BASES
+        .iter()
+        .map(|base| exe_dir.join(format!("{base}{suffix}")))
+        .find(|path| path.is_file())
+}
+
+/// Resolves the worker executable in `exe_dir`.
+///
+/// Prefers a GPU worker build (Vulkan first, then CUDA) when `prefer_gpu` is `true`, otherwise
+/// the best CPU worker (`handcraft-worker-avx2` or `handcraft-worker-compat` per `prefer_avx2`),
+/// falling back to `handcraft-worker`. Returns [`InferenceError::WorkerMissing`] only when none
+/// of these exist.
+pub fn resolve_worker_exe(
+    exe_dir: &Path,
+    prefer_avx2: bool,
+    prefer_gpu: bool,
+) -> Result<PathBuf, InferenceError> {
+    if prefer_gpu && let Some(gpu) = resolve_gpu_worker_exe(exe_dir) {
+        return Ok(gpu);
+    }
+
+    resolve_cpu_worker_exe(exe_dir, prefer_avx2).ok_or(InferenceError::WorkerMissing)
+}
+
+/// `true` when `exe` is a GPU worker build (`handcraft-worker-vulkan` or `handcraft-worker-cuda`).
+fn is_gpu_worker_exe(exe: &Path) -> bool {
+    exe.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with("-cuda") || stem.ends_with("-vulkan"))
 }
 
 /// Computes the 8-character hex prefix of a model SHA-256 string.
@@ -127,6 +166,12 @@ struct SharedState {
     cmd_tx: Option<mpsc::UnboundedSender<WorkerCommand>>,
     load_crashes: HashMap<String, u32>,
     last_activity: Option<tokio::time::Instant>,
+    /// Worker executable currently launched.
+    worker_exe: PathBuf,
+    /// CPU worker to switch to when the CUDA worker keeps failing to load.
+    fallback_exe: Option<PathBuf>,
+    /// Consecutive load failures observed on the CUDA worker.
+    cuda_failures: u32,
 }
 
 struct WorkerProcess {
@@ -141,7 +186,6 @@ struct WorkerProcess {
 
 /// Async [`InferenceEngine`] backed by a `handcraft-worker` child process.
 pub struct WorkerEngine {
-    worker_exe: PathBuf,
     configure_cmd: Option<CommandConfigureHook>,
     state: Mutex<SharedState>,
     op_lock: AsyncMutex<Option<WorkerProcess>>,
@@ -151,29 +195,116 @@ impl WorkerEngine {
     /// Creates a [`WorkerEngine`] targeting `worker_exe`.
     pub fn new(worker_exe: PathBuf) -> Self {
         Self {
-            worker_exe,
             configure_cmd: None,
             state: Mutex::new(SharedState {
                 status: EngineStatus::Unloaded,
                 cmd_tx: None,
                 load_crashes: HashMap::new(),
                 last_activity: None,
+                worker_exe,
+                fallback_exe: None,
+                cuda_failures: 0,
             }),
             op_lock: AsyncMutex::new(None),
         }
     }
 
     /// Creates a [`WorkerEngine`] by resolving the worker binary next to the current executable.
-    pub fn from_current_exe(prefer_avx2: bool) -> Result<Self, InferenceError> {
+    ///
+    /// When `prefer_gpu` is set and a GPU worker build exists next to the executable (Vulkan
+    /// first, then CUDA), that build is chosen and the best CPU worker is kept as a fallback for
+    /// repeated GPU load failures.
+    pub fn from_current_exe(prefer_avx2: bool, prefer_gpu: bool) -> Result<Self, InferenceError> {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().ok_or(InferenceError::WorkerMissing)?;
-        let worker_exe = resolve_worker_exe(dir, prefer_avx2)?;
-        Ok(Self::new(worker_exe))
+        let worker_exe = resolve_worker_exe(dir, prefer_avx2, prefer_gpu)?;
+        let fallback_exe = if is_gpu_worker_exe(&worker_exe) {
+            resolve_cpu_worker_exe(dir, prefer_avx2)
+        } else {
+            None
+        };
+        Ok(Self::new(worker_exe).with_fallback_exe(fallback_exe))
     }
 
     /// Creates a [`WorkerEngine`] for the host CPU's AVX2 capability (`handcraft-worker-compat` when `!has_avx2`).
     pub fn from_hardware(has_avx2: bool) -> Result<Self, InferenceError> {
-        Self::from_current_exe(has_avx2)
+        Self::from_current_exe(has_avx2, false)
+    }
+
+    /// Sets the CPU worker executable used when the primary worker (e.g. the CUDA build)
+    /// repeatedly fails to load.
+    pub fn with_fallback_exe(self, fallback_exe: Option<PathBuf>) -> Self {
+        self.lock_state().fallback_exe = fallback_exe;
+        self
+    }
+
+    /// Returns the worker executable the engine currently launches.
+    pub fn worker_exe(&self) -> PathBuf {
+        self.lock_state().worker_exe.clone()
+    }
+
+    /// `true` when the engine currently points at a GPU worker build (Vulkan or CUDA).
+    pub fn is_gpu_worker(&self) -> bool {
+        is_gpu_worker_exe(&self.lock_state().worker_exe)
+    }
+
+    /// The backend of the currently selected GPU worker build: `"vulkan"`, `"cuda"`, or `None`
+    /// for CPU workers.
+    pub fn gpu_backend(&self) -> Option<&'static str> {
+        let exe = self.lock_state().worker_exe.clone();
+        let stem = exe.file_stem().and_then(|s| s.to_str())?;
+        if stem.ends_with("-vulkan") {
+            Some("vulkan")
+        } else if stem.ends_with("-cuda") {
+            Some("cuda")
+        } else {
+            None
+        }
+    }
+
+    /// Re-resolves the worker build (GPU vs CPU) next to `exe_dir` and unloads any loaded model.
+    ///
+    /// When the resolution picks the build that is already active, this is a cheap no-op and a
+    /// loaded worker is left running. Otherwise the loaded worker is shut down, per-model crash
+    /// counts are cleared, and the next [`InferenceEngine::ensure_loaded`] spawns the new build.
+    pub async fn reselect_worker(
+        &self,
+        exe_dir: &Path,
+        prefer_avx2: bool,
+        prefer_gpu: bool,
+    ) -> Result<(), InferenceError> {
+        let worker_exe = resolve_worker_exe(exe_dir, prefer_avx2, prefer_gpu)?;
+        let fallback_exe = if is_gpu_worker_exe(&worker_exe) {
+            resolve_cpu_worker_exe(exe_dir, prefer_avx2)
+        } else {
+            None
+        };
+
+        {
+            let state = self.lock_state();
+            if state.worker_exe == worker_exe {
+                // Already on this build; keep any loaded worker running.
+                return Ok(());
+            }
+        }
+
+        let mut guard = self.op_lock.lock().await;
+        self.set_cmd_tx(None);
+        self.clear_activity();
+        if let Some(old_proc) = guard.take() {
+            shutdown_process(old_proc).await;
+        }
+
+        debug!(worker_exe = %worker_exe.display(), "switched the local worker build");
+        {
+            let mut state = self.lock_state();
+            state.worker_exe = worker_exe;
+            state.fallback_exe = fallback_exe;
+            state.cuda_failures = 0;
+            state.load_crashes.clear();
+        }
+        self.set_status(EngineStatus::Unloaded);
+        Ok(())
     }
 
     /// Attaches an OS command-configuration hook (e.g. `CREATE_NO_WINDOW`).
@@ -308,12 +439,75 @@ impl WorkerEngine {
         *count
     }
 
+    /// Records a successful load: clears per-model crash and CUDA failure counts, wires up
+    /// the command channel, and marks the engine ready.
+    fn record_load_success(&self, model: &ModelConfig, proc: &WorkerProcess) {
+        self.clear_load_crashes(&model.id);
+        self.lock_state().cuda_failures = 0;
+        self.set_cmd_tx(Some(proc.cmd_tx.clone()));
+        self.set_status(EngineStatus::Ready {
+            model_id: model.id.clone(),
+        });
+        self.touch_activity();
+    }
+
+    /// Records a failed load: drops the command channel, clears activity, counts load crashes
+    /// per model, and marks the engine failed.
+    fn record_load_failure(&self, model: &ModelConfig, err: &InferenceError) {
+        self.set_cmd_tx(None);
+        self.clear_activity();
+        if is_load_crash(err) {
+            let crashes = self.record_load_crash(&model.id);
+            if crashes >= MAX_CONSECUTIVE_LOAD_CRASHES {
+                warn!(
+                    model_id = %model.id,
+                    crashes,
+                    "model crashed repeatedly while loading; disabling until restart"
+                );
+            }
+        }
+        self.set_status(EngineStatus::Failed(err.to_string()));
+    }
+
+    /// If the active worker is a CUDA build and load failures have reached
+    /// [`MAX_CONSECUTIVE_LOAD_CRASHES`], switches the engine to the CPU fallback worker.
+    ///
+    /// Returns `true` when the engine switched and the caller should retry the load once on
+    /// the fallback worker. Model-specific errors (e.g. a corrupt model file) never trigger
+    /// the demotion.
+    fn demote_to_fallback_on_failure(&self, err: &InferenceError) -> bool {
+        if !is_worker_load_failure(err) {
+            return false;
+        }
+        let mut guard = self.lock_state();
+        let Some(fallback) = guard.fallback_exe.clone() else {
+            return false;
+        };
+        if guard.worker_exe == fallback {
+            // Already demoted; further failures are CPU-worker failures.
+            return false;
+        }
+        guard.cuda_failures = guard.cuda_failures.saturating_add(1);
+        if guard.cuda_failures < MAX_CONSECUTIVE_LOAD_CRASHES {
+            return false;
+        }
+        warn!(
+            worker_exe = %guard.worker_exe.display(),
+            fallback = %fallback.display(),
+            "CUDA worker failed to load repeatedly; falling back to the CPU worker"
+        );
+        guard.worker_exe = fallback;
+        guard.cuda_failures = 0;
+        true
+    }
+
     async fn spawn_and_load(
         &self,
         model: &ModelConfig,
         params: &RuntimeParams,
     ) -> Result<WorkerProcess, InferenceError> {
-        if !self.worker_exe.is_file() {
+        let worker_exe = self.lock_state().worker_exe.clone();
+        if !worker_exe.is_file() {
             return Err(InferenceError::WorkerMissing);
         }
 
@@ -330,7 +524,7 @@ impl WorkerEngine {
             }
         }
 
-        let mut cmd = AsyncCommand::new(&self.worker_exe);
+        let mut cmd = AsyncCommand::new(&worker_exe);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -463,40 +657,39 @@ impl InferenceEngine for WorkerEngine {
             }
 
             self.set_status(EngineStatus::Loading);
-            match self.spawn_and_load(model, &params).await {
+            let proc = match self.spawn_and_load(model, &params).await {
                 Ok(proc) => {
-                    self.clear_load_crashes(&model.id);
-                    let info = LoadInfo {
-                        load_ms: 0,
-                        n_ctx_train: proc.n_ctx_train,
-                        peak_rss_bytes: proc.peak_rss_bytes,
-                        already_loaded: false,
-                    };
-                    self.set_cmd_tx(Some(proc.cmd_tx.clone()));
-                    self.set_status(EngineStatus::Ready {
-                        model_id: model.id.clone(),
-                    });
-                    self.touch_activity();
-                    *guard = Some(proc);
-                    Ok(info)
+                    self.record_load_success(model, &proc);
+                    proc
                 }
                 Err(err) => {
-                    self.set_cmd_tx(None);
-                    self.clear_activity();
-                    if is_load_crash(&err) {
-                        let crashes = self.record_load_crash(&model.id);
-                        if crashes >= MAX_CONSECUTIVE_LOAD_CRASHES {
-                            warn!(
-                                model_id = %model.id,
-                                crashes,
-                                "model crashed repeatedly while loading; disabling until restart"
-                            );
+                    // Repeated CUDA load crashes demote the engine to the CPU worker;
+                    // retry the load once there before giving up.
+                    if self.demote_to_fallback_on_failure(&err) {
+                        match self.spawn_and_load(model, &params).await {
+                            Ok(proc) => {
+                                self.record_load_success(model, &proc);
+                                proc
+                            }
+                            Err(err) => {
+                                self.record_load_failure(model, &err);
+                                return Err(err);
+                            }
                         }
+                    } else {
+                        self.record_load_failure(model, &err);
+                        return Err(err);
                     }
-                    self.set_status(EngineStatus::Failed(err.to_string()));
-                    Err(err)
                 }
-            }
+            };
+            let info = LoadInfo {
+                load_ms: 0,
+                n_ctx_train: proc.n_ctx_train,
+                peak_rss_bytes: proc.peak_rss_bytes,
+                already_loaded: false,
+            };
+            *guard = Some(proc);
+            Ok(info)
         })
     }
 
@@ -512,6 +705,9 @@ impl InferenceEngine for WorkerEngine {
             };
 
             let model_id = proc.model.id.clone();
+            let request_id = req.id;
+            let action = req.action.as_str();
+            let gpu_worker = self.is_gpu_worker();
             self.set_status(EngineStatus::Busy);
             self.touch_activity();
 
@@ -550,6 +746,8 @@ impl InferenceEngine for WorkerEngine {
             }
 
             let mut done_count = 0usize;
+            let mut total_tokens = 0u64;
+            let mut total_ms = 0u64;
             while done_count < usize::from(count) {
                 match read_event_async(&mut proc.stdout).await {
                     Ok(WorkerEvent::Token { id, index, piece }) => {
@@ -571,6 +769,8 @@ impl InferenceEngine for WorkerEngine {
                         truncated,
                     }) => {
                         done_count += 1;
+                        total_tokens += u64::from(tokens);
+                        total_ms += u64::from(ms);
                         // Intentionally ignore: caller may have dropped the receiver.
                         let _ = events
                             .send(InferenceEvent::Done {
@@ -615,6 +815,21 @@ impl InferenceEngine for WorkerEngine {
                         return Err(err);
                     }
                 }
+            }
+
+            if total_ms > 0 {
+                let tok_s = total_tokens as f64 * 1000.0 / total_ms as f64;
+                info!(
+                    model_id = %model_id,
+                    request_id,
+                    action,
+                    suggestions = done_count,
+                    tokens = total_tokens,
+                    ms = total_ms,
+                    tok_s = format!("{tok_s:.1}"),
+                    gpu = gpu_worker,
+                    "local inference throughput"
+                );
             }
 
             self.touch_activity();
@@ -768,6 +983,25 @@ fn is_load_crash(err: &InferenceError) -> bool {
         err,
         InferenceError::WorkerExited | InferenceError::WorkerCrashed(_) | InferenceError::Io(_)
     )
+}
+
+/// `true` when `err` indicates the worker binary itself failed during load (spawn failure,
+/// process crash, or a GPU-related worker error), as opposed to a model-specific
+/// protocol error such as a corrupt model file.
+fn is_worker_load_failure(err: &InferenceError) -> bool {
+    if is_load_crash(err) {
+        return true;
+    }
+    match err {
+        InferenceError::WorkerError { code, message } => {
+            let text = format!("{code} {message}").to_ascii_lowercase();
+            text.contains("cuda")
+                || text.contains("vulkan")
+                || text.contains("gpu")
+                || text.contains("vram")
+        }
+        _ => false,
+    }
 }
 
 fn send_cmd(
@@ -1073,13 +1307,68 @@ mod tests {
         let fallback = dir.join(format!("handcraft-worker{suffix}"));
         std::fs::write(&fallback, b"").expect("write fallback");
 
-        let resolved = resolve_worker_exe(&dir, true).expect("fallback should resolve");
+        let resolved = resolve_worker_exe(&dir, true, false).expect("fallback should resolve");
         assert_eq!(resolved, fallback);
 
         let avx2 = dir.join(format!("handcraft-worker-avx2{suffix}"));
         std::fs::write(&avx2, b"").expect("write avx2");
-        let resolved_avx2 = resolve_worker_exe(&dir, true).expect("avx2 should resolve");
+        let resolved_avx2 = resolve_worker_exe(&dir, true, false).expect("avx2 should resolve");
         assert_eq!(resolved_avx2, avx2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_worker_exe_prefers_gpu_builds_and_falls_back_to_cpu_chain() {
+        let dir = temp_dir("worker-gpu");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let vulkan = dir.join(format!("handcraft-worker-vulkan{suffix}"));
+        let cuda = dir.join(format!("handcraft-worker-cuda{suffix}"));
+        let avx2 = dir.join(format!("handcraft-worker-avx2{suffix}"));
+        let plain = dir.join(format!("handcraft-worker{suffix}"));
+
+        // Without any GPU build, the CPU chain still resolves.
+        std::fs::write(&plain, b"").expect("write plain");
+        assert_eq!(resolve_worker_exe(&dir, true, true).expect("plain"), plain);
+
+        // The CUDA build is chosen when it is the only GPU build present.
+        std::fs::write(&cuda, b"").expect("write cuda");
+        assert_eq!(resolve_worker_exe(&dir, true, true).expect("cuda"), cuda);
+
+        // The Vulkan build wins over CUDA when both exist.
+        std::fs::write(&vulkan, b"").expect("write vulkan");
+        assert_eq!(
+            resolve_worker_exe(&dir, true, true).expect("vulkan"),
+            vulkan
+        );
+
+        // Without the preference, the CPU chain wins even when GPU builds exist.
+        std::fs::write(&avx2, b"").expect("write avx2");
+        assert_eq!(resolve_worker_exe(&dir, true, false).expect("avx2"), avx2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_cpu_worker_exe_skips_gpu_builds() {
+        let dir = temp_dir("worker-cpu-resolve");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let vulkan = dir.join(format!("handcraft-worker-vulkan{suffix}"));
+        let cuda = dir.join(format!("handcraft-worker-cuda{suffix}"));
+        let compat = dir.join(format!("handcraft-worker-compat{suffix}"));
+        let plain = dir.join(format!("handcraft-worker{suffix}"));
+
+        std::fs::write(&vulkan, b"").expect("write vulkan");
+        std::fs::write(&cuda, b"").expect("write cuda");
+        assert_eq!(resolve_cpu_worker_exe(&dir, false), None);
+
+        std::fs::write(&plain, b"").expect("write plain");
+        // AVX2 requested but missing: fall back to the plain worker.
+        assert_eq!(resolve_cpu_worker_exe(&dir, true), Some(plain.clone()));
+
+        std::fs::write(&compat, b"").expect("write compat");
+        assert_eq!(resolve_cpu_worker_exe(&dir, false), Some(compat));
+        assert_eq!(resolve_cpu_worker_exe(&dir, true), Some(plain));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1096,10 +1385,104 @@ mod tests {
             std::fs::write(p, b"").expect("write worker binary");
         }
 
-        let resolved = resolve_worker_exe(&dir, false).expect("compat should resolve");
+        let resolved = resolve_worker_exe(&dir, false, false).expect("compat should resolve");
         assert_eq!(resolved, compat);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn repeated_cuda_failures_demote_to_fallback_worker() {
+        let dir = temp_dir("worker-cuda-demote");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        // Existing files that cannot actually be spawned: stand-ins for a CUDA build
+        // whose runtime DLLs are missing on this machine.
+        let cuda = dir.join(format!("handcraft-worker-cuda{suffix}"));
+        let cpu = dir.join(format!("handcraft-worker{suffix}"));
+        std::fs::write(&cuda, b"not an executable").expect("write cuda stub");
+        std::fs::write(&cpu, b"not an executable").expect("write cpu stub");
+
+        let engine = WorkerEngine::new(cuda.clone()).with_fallback_exe(Some(cpu.clone()));
+        let model = ModelConfig {
+            id: "test-model".to_string(),
+            path: PathBuf::from("model.gguf"),
+            sha256: "0123456789abcdef".to_string(),
+            prompt_format: crate::catalog::PromptFormat {
+                bos: String::new(),
+                system: [String::new(), String::new()],
+                user: [String::new(), String::new()],
+                assistant_history: [String::new(), String::new()],
+                generation_prefix: String::new(),
+                stop: Vec::new(),
+            },
+            ram_required_mb: 0,
+        };
+
+        // First failure: recorded, but the engine keeps the CUDA worker.
+        let err = engine
+            .ensure_loaded(&model, RuntimeParams::default())
+            .await
+            .expect_err("cuda stub cannot spawn");
+        assert!(matches!(err, InferenceError::Io(_)));
+        assert_eq!(engine.worker_exe(), cuda);
+        assert!(engine.is_gpu_worker());
+
+        // Second failure: repeated CUDA crashes demote to the CPU worker and retry there.
+        let err = engine
+            .ensure_loaded(&model, RuntimeParams::default())
+            .await
+            .expect_err("cpu stub cannot spawn either");
+        assert!(matches!(err, InferenceError::Io(_)));
+        assert_eq!(engine.worker_exe(), cpu);
+        assert!(!engine.is_gpu_worker());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reselect_worker_switches_between_builds() {
+        let dir = temp_dir("worker-reselect");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let cuda = dir.join(format!("handcraft-worker-cuda{suffix}"));
+        let plain = dir.join(format!("handcraft-worker{suffix}"));
+        std::fs::write(&cuda, b"stub").expect("write cuda stub");
+        std::fs::write(&plain, b"stub").expect("write plain stub");
+
+        let engine = WorkerEngine::new(cuda.clone());
+
+        // Switch to the CPU build.
+        engine
+            .reselect_worker(&dir, false, false)
+            .await
+            .expect("reselect cpu");
+        assert_eq!(engine.worker_exe(), plain);
+        assert!(!engine.is_gpu_worker());
+
+        // Switch back to the CUDA build.
+        engine
+            .reselect_worker(&dir, false, true)
+            .await
+            .expect("reselect cuda");
+        assert_eq!(engine.worker_exe(), cuda);
+        assert!(engine.is_gpu_worker());
+
+        // Reselecting the active build is a no-op.
+        engine
+            .reselect_worker(&dir, false, true)
+            .await
+            .expect("reselect same");
+        assert_eq!(engine.worker_exe(), cuda);
+
+        // A directory without any worker build fails.
+        let empty = temp_dir("worker-reselect-empty");
+        let err = engine
+            .reselect_worker(&empty, false, true)
+            .await
+            .expect_err("no worker builds present");
+        assert!(matches!(err, InferenceError::WorkerMissing));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

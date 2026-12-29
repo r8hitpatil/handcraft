@@ -198,6 +198,11 @@ pub enum AppCommand {
         /// Catalog model ID.
         model_id: String,
     },
+    /// Cancel an active or paused model download and remove its partial file.
+    CancelDownload {
+        /// Catalog model ID.
+        model_id: String,
+    },
     /// Activate a downloaded or imported model.
     UseModel {
         /// Model ID.

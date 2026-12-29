@@ -397,8 +397,35 @@ pub async fn handle_toggle_pill(state: Arc<AppState>, main: Weak<MainWindow>) {
 
 /// Saves preferences edited in Settings.
 pub async fn handle_save_prefs(state: Arc<AppState>, prefs: Prefs) {
+    let use_gpu = prefs.use_gpu;
     state.set_prefs(prefs);
     publish_prefs(&state);
+    apply_worker_preference(&state, use_gpu).await;
+}
+
+/// Points the local worker at the GPU or CPU build according to the saved preference.
+///
+/// Re-resolving to the build that is already active is a cheap no-op, so this is safe
+/// to run on every save.
+async fn apply_worker_preference(state: &AppState, use_gpu: bool) {
+    let prefer_gpu = use_gpu && state.has_discrete_gpu;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return;
+    };
+    if let Err(err) = state
+        .worker
+        .reselect_worker(exe_dir, crate::bootstrap::state::cpu_has_avx2(), prefer_gpu)
+        .await
+    {
+        tracing::warn!(
+            error = %err,
+            prefer_gpu,
+            "failed to switch the local worker build"
+        );
+    }
 }
 
 /// Runs storage cleanup on demand and pushes updated usage to Settings.
@@ -558,11 +585,25 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     let weak_start = main.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak_start.upgrade() {
+            win.set_setup_download_progress(0.0);
             win.set_setup_downloading(true);
         }
     });
     pill::post_setup_busy(true, format!("Downloading {label}. You can keep working."));
-    crate::ui::models::handle_download_model(Arc::clone(&state), main.clone(), id.clone()).await;
+    let downloaded =
+        crate::ui::models::handle_download_model(Arc::clone(&state), main.clone(), id.clone())
+            .await;
+    if !downloaded {
+        pill::post_setup_busy(false, String::new());
+        let weak_end = main.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(win) = weak_end.upgrade() {
+                win.set_setup_download_progress(0.0);
+                win.set_setup_downloading(false);
+            }
+        });
+        return;
+    }
     crate::ui::models::handle_use_model(Arc::clone(&state), main.clone(), id, true).await;
     if let Some(auto) = state.auto.get() {
         auto.reset_backoff();
@@ -573,6 +614,7 @@ pub async fn handle_download_recommended(state: Arc<AppState>, main: Weak<MainWi
     let weak_end = main.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak_end.upgrade() {
+            win.set_setup_download_progress(0.0);
             win.set_setup_downloading(false);
             win.set_setup_engine_ready(ready);
         }
@@ -627,6 +669,7 @@ pub fn push_prefs(weak: &Weak<MainWindow>, prefs: &Prefs) {
             win.set_api_allowed_apps(prefs.rules.api_allowed.join(", ").into());
             win.set_blocked_apps(prefs.rules.blocked.join(", ").into());
             win.set_pill_hidden(prefs.pill_hidden);
+            win.set_use_gpu(prefs.use_gpu);
             win.set_sound_enabled(prefs.sound_enabled);
             win.set_ui_sounds(prefs.ui_sounds);
             win.set_hover_sounds(prefs.hover_sounds);
@@ -675,6 +718,7 @@ pub fn prefs_from_window(win: &MainWindow, current: &Prefs) -> Prefs {
     p.rules.api_allowed = AppRules::parse_list(win.get_api_allowed_apps().as_str());
     p.rules.blocked = AppRules::parse_list(win.get_blocked_apps().as_str());
     p.pill_hidden = win.get_pill_hidden();
+    p.use_gpu = win.get_use_gpu();
     p.sound_enabled = win.get_sound_enabled();
     p.ui_sounds = win.get_ui_sounds();
     p.hover_sounds = win.get_hover_sounds();

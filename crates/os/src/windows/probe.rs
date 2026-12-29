@@ -54,7 +54,7 @@ impl HardwareProbe for WindowsHardwareProbe {
         let (physical_cores, logical_cores) = probe_cpu_cores()?;
         let cpu_brand = probe_cpu_brand();
         let (has_avx2, has_fma, has_f16c) = probe_cpu_features();
-        let gpu_name = probe_gpu_name();
+        let gpu_names = probe_gpu_names();
         let free_disk_bytes = probe_free_disk_bytes(data_dir)?;
 
         Ok(HardwareInfo {
@@ -66,7 +66,7 @@ impl HardwareProbe for WindowsHardwareProbe {
             has_avx2,
             has_fma,
             has_f16c,
-            gpu_name,
+            gpu_names,
             free_disk_bytes,
         })
     }
@@ -220,17 +220,18 @@ fn probe_cpu_brand() -> String {
     read_reg_sz(guard.0, "ProcessorNameString").unwrap_or_else(|| "Unknown CPU".to_string())
 }
 
-fn probe_gpu_name() -> Option<String> {
+fn probe_gpu_names() -> Vec<String> {
     let subkey = to_wide_null(DISPLAY_CLASS_SUBKEY);
     let mut hkey: HKEY = ptr::null_mut();
     // SAFETY: Querying read-only HKLM display adapter class key.
     let status =
         unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
     if status != ERROR_SUCCESS {
-        return None;
+        return Vec::new();
     }
     let guard = HKeyGuard(hkey);
 
+    let mut gpu_names: Vec<String> = Vec::new();
     let mut fallback: Option<String> = None;
     let mut index: u32 = 0;
 
@@ -269,16 +270,41 @@ fn probe_gpu_name() -> Option<String> {
         let sub_guard = HKeyGuard(sub_hkey);
 
         if let Some(desc) = read_reg_sz(sub_guard.0, "DriverDesc") {
-            if !desc.eq_ignore_ascii_case(BASIC_DISPLAY_ADAPTER) {
-                return Some(desc);
-            }
-            if fallback.is_none() {
-                fallback = Some(desc);
+            if desc.eq_ignore_ascii_case(BASIC_DISPLAY_ADAPTER) {
+                if fallback.is_none() {
+                    fallback = Some(desc);
+                }
+            } else if !gpu_names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&desc))
+            {
+                gpu_names.push(desc);
             }
         }
     }
 
-    fallback
+    if gpu_names.is_empty() {
+        return fallback.into_iter().collect();
+    }
+    sort_gpu_names(&mut gpu_names);
+    gpu_names
+}
+
+/// Orders adapters so discrete GPUs come before integrated graphics, keeping
+/// enumeration order for equal-priority adapters.
+fn sort_gpu_names(gpu_names: &mut [String]) {
+    gpu_names.sort_by_key(|name| {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("nvidia") {
+            0
+        } else if lower.contains("amd") || lower.contains("radeon") {
+            1
+        } else if lower.contains("intel") {
+            3
+        } else {
+            2
+        }
+    });
 }
 
 fn read_reg_sz(hkey: HKEY, value_name: &str) -> Option<String> {
@@ -365,6 +391,28 @@ fn probe_free_disk_bytes(data_dir: &Path) -> Result<u64, HardwareError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_gpu_names_prefers_discrete_and_keeps_order() {
+        let mut gpus = vec![
+            "Intel(R) UHD Graphics".to_string(),
+            "NVIDIA Quadro RTX 4000 with Max-Q Design".to_string(),
+            "AMD Radeon RX 7600".to_string(),
+            "NVIDIA GeForce RTX 4060".to_string(),
+            "Mystery Display Adapter".to_string(),
+        ];
+        sort_gpu_names(&mut gpus);
+        assert_eq!(
+            gpus,
+            vec![
+                "NVIDIA Quadro RTX 4000 with Max-Q Design",
+                "NVIDIA GeForce RTX 4060",
+                "AMD Radeon RX 7600",
+                "Mystery Display Adapter",
+                "Intel(R) UHD Graphics",
+            ]
+        );
+    }
 
     #[test]
     #[ignore = "probes live Windows hardware and prints HardwareInfo"]

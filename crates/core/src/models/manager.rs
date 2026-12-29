@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,6 +56,17 @@ pub trait ModelManager: Send + Sync {
         &'a self,
         catalog: &'a Catalog,
     ) -> BoxFuture<'a, Result<Vec<InstalledModel>, ModelError>>;
+
+    /// Lists all persisted download jobs (active, paused, failed, completed).
+    fn download_jobs(&self) -> Result<Vec<DownloadJob>, ModelError>;
+
+    /// Cancels an active download, deletes its partial file, and clears its job so it can restart cleanly.
+    fn discard_download(&self, model_id: &str) -> Result<(), ModelError>;
+}
+
+struct ActiveDownload {
+    cancel: CancelFlag,
+    discard: Arc<AtomicBool>,
 }
 
 /// Default [`ModelManager`] backed by SQLite stores and a [`Downloader`].
@@ -66,7 +78,7 @@ pub struct DefaultModelManager {
     downloader: Arc<dyn Downloader>,
     hardware_probe: Option<Arc<dyn HardwareProbe>>,
     engine: Option<Arc<dyn InferenceEngine>>,
-    active_downloads: Arc<Mutex<HashMap<String, CancelFlag>>>,
+    active_downloads: Arc<Mutex<HashMap<String, ActiveDownload>>>,
 }
 
 impl DefaultModelManager {
@@ -134,15 +146,25 @@ impl DefaultModelManager {
         Ok(())
     }
 
-    fn register_active_download(&self, model_id: &str) -> (CancelFlag, ActiveDownloadGuard) {
+    fn register_active_download(
+        &self,
+        model_id: &str,
+    ) -> (CancelFlag, Arc<AtomicBool>, ActiveDownloadGuard) {
         let flag = CancelFlag::new();
+        let discard = Arc::new(AtomicBool::new(false));
         let mut guard = lock_active_downloads(&self.active_downloads);
-        guard.insert(model_id.to_string(), flag.clone());
+        guard.insert(
+            model_id.to_string(),
+            ActiveDownload {
+                cancel: flag.clone(),
+                discard: Arc::clone(&discard),
+            },
+        );
         let drop_guard = ActiveDownloadGuard {
             model_id: model_id.to_string(),
             active_downloads: Arc::clone(&self.active_downloads),
         };
-        (flag, drop_guard)
+        (flag, discard, drop_guard)
     }
 }
 
@@ -204,9 +226,21 @@ impl ModelManager for DefaultModelManager {
                 unix_now_secs(),
             )?;
 
-            let (cancel, _active_guard) = self.register_active_download(&model.id);
+            let (cancel, discard, _active_guard) = self.register_active_download(&model.id);
 
-            let fetch_res = self.downloader.fetch(&model.url, &part_path, cancel).await;
+            let fetch_fut = self.downloader.fetch(&model.url, &part_path, cancel);
+            tokio::pin!(fetch_fut);
+            let mut progress_tick = tokio::time::interval(std::time::Duration::from_millis(200));
+            progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let fetch_res = loop {
+                tokio::select! {
+                    res = &mut fetch_fut => break res,
+                    _ = progress_tick.tick() => {
+                        let bytes = part_file_len(&part_path).await;
+                        let _ = self.jobs.update_progress(&model.id, bytes, unix_now_secs());
+                    }
+                }
+            };
 
             let downloaded_bytes = part_file_len(&part_path).await;
             match fetch_res {
@@ -218,6 +252,12 @@ impl ModelManager for DefaultModelManager {
                         None,
                         unix_now_secs(),
                     )?;
+                }
+                Err(ModelError::Cancelled) if discard.load(Ordering::Acquire) => {
+                    // Intentionally ignore: best-effort cleanup of a discarded partial download.
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    let _ = self.jobs.delete(&model.id);
+                    return Err(ModelError::Cancelled);
                 }
                 Err(ModelError::Cancelled) => {
                     self.jobs.update_status(
@@ -298,8 +338,8 @@ impl ModelManager for DefaultModelManager {
     fn cancel_download(&self, model_id: &str) -> Result<(), ModelError> {
         {
             let guard = lock_active_downloads(&self.active_downloads);
-            if let Some(flag) = guard.get(model_id) {
-                flag.cancel();
+            if let Some(active) = guard.get(model_id) {
+                active.cancel.cancel();
             }
         }
 
@@ -321,6 +361,54 @@ impl ModelManager for DefaultModelManager {
             )?;
         }
 
+        Ok(())
+    }
+
+    fn download_jobs(&self) -> Result<Vec<DownloadJob>, ModelError> {
+        self.jobs.list()
+    }
+
+    fn discard_download(&self, model_id: &str) -> Result<(), ModelError> {
+        let mut active = false;
+        {
+            let guard = lock_active_downloads(&self.active_downloads);
+            if let Some(download) = guard.get(model_id) {
+                download.discard.store(true, Ordering::Release);
+                download.cancel.cancel();
+                active = true;
+            }
+        }
+
+        if active {
+            // The running download task removes the `.part` and job row once curl exits.
+            if let Some(job) = self.jobs.get(model_id)?
+                && matches!(
+                    job.status,
+                    DownloadStatus::Pending | DownloadStatus::Downloading
+                )
+            {
+                let current_bytes = std::fs::metadata(&job.part_path)
+                    .map(|m| m.len())
+                    .unwrap_or(job.downloaded_bytes);
+                self.jobs.update_status(
+                    model_id,
+                    DownloadStatus::Paused,
+                    current_bytes,
+                    Some("cancelled by user"),
+                    unix_now_secs(),
+                )?;
+            }
+            return Ok(());
+        }
+
+        if let Some(job) = self.jobs.get(model_id)? {
+            match std::fs::remove_file(&job.part_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(ModelError::Io(err)),
+            }
+            self.jobs.delete(model_id)?;
+        }
         Ok(())
     }
 
@@ -399,7 +487,7 @@ impl ModelManager for DefaultModelManager {
 
 struct ActiveDownloadGuard {
     model_id: String,
-    active_downloads: Arc<Mutex<HashMap<String, CancelFlag>>>,
+    active_downloads: Arc<Mutex<HashMap<String, ActiveDownload>>>,
 }
 
 impl Drop for ActiveDownloadGuard {
@@ -410,8 +498,8 @@ impl Drop for ActiveDownloadGuard {
 }
 
 fn lock_active_downloads(
-    lock: &Mutex<HashMap<String, CancelFlag>>,
-) -> std::sync::MutexGuard<'_, HashMap<String, CancelFlag>> {
+    lock: &Mutex<HashMap<String, ActiveDownload>>,
+) -> std::sync::MutexGuard<'_, HashMap<String, ActiveDownload>> {
     match lock.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),

@@ -55,6 +55,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> api-allowed-apps: "";
     in-out property <string> blocked-apps: "";
     in-out property <bool> pill-hidden: false;
+    in-out property <bool> use-gpu: true;
     in-out property <bool> sound-enabled: true;
     in-out property <bool> ui-sounds: true;
     in-out property <bool> hover-sounds: false;
@@ -139,6 +140,39 @@ export component SettingsPage inherits Rectangle {
                     toggled => {
                         root.toggle-run-on-startup(self.checked);
                     }
+                }
+            }
+        }
+
+        // Local model acceleration section
+        GlassPanel {
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding: Space.s16;
+                spacing: Space.s8;
+
+                Text {
+                    text: "Local model";
+                    font-family: Palette.font-display;
+                    font-size: Type.heading;
+                    font-weight: 700;
+                    color: Palette.ink-1;
+                }
+
+                NeonToggle {
+                    text: "Use GPU acceleration";
+                    checked <=> root.use-gpu;
+                    toggled => { root.dirty = true; }
+                }
+
+                Text {
+                    text: root.use-gpu
+                        ? "Runs the local model on your GPU through the Vulkan worker build (NVIDIA, AMD, and Intel GPUs are supported). If that worker cannot start, Handcraft falls back to the CPU worker."
+                        : "Runs the local model on the CPU. Any loaded model is unloaded and reloads the next time you use it.";
+                    font-family: Palette.font-ui;
+                    font-size: Type.caption;
+                    color: Palette.ink-2;
+                    wrap: word-wrap;
                 }
             }
         }

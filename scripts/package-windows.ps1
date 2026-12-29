@@ -16,10 +16,12 @@ try {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force -Path (Join-Path $stage "catalog") | Out-Null
 
-    # Only the app, its two workers, the catalog and the licenses ship. Developer tools never do.
+    # Only the app, its workers (CPU + Vulkan GPU), the catalog and the licenses ship.
+    # Developer tools never do.
     Copy-Item -Force "target\release\handcraft.exe" $stage
     Copy-Item -Force "target\release\handcraft-worker-avx2.exe" $stage
     Copy-Item -Force "target\release\handcraft-worker-compat.exe" $stage
+    Copy-Item -Force "target\release\handcraft-worker-vulkan.exe" $stage
     Copy-Item -Force "catalog\models.json" (Join-Path $stage "catalog\models.json")
     Copy-Item -Force "LICENSE" $stage
     Copy-Item -Force "THIRD-PARTY-LICENSES.txt" $stage
